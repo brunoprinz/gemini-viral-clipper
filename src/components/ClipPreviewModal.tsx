@@ -3,7 +3,6 @@ import {
   AspectRatioMode,
   ClipSegment,
   SubtitleCue,
-  SubtitleFontSize,
   SubtitlePosition,
   SubtitleStyleConfig,
   SubtitleStylePreset,
@@ -251,7 +250,7 @@ Regras obrigatórias:
     if (!rawText.trim()) return;
 
     try {
-      const parsed = parseSubtitlesInput(rawText, startTime, clipDuration, clip.title);
+      const parsed = parseSubtitlesInput(rawText, startTime, clipDuration);
       if (parsed.length > 0) {
         onUpdateClip(clipIndex, { cues: parsed, subtitleSource: 'video' });
         onUpdateSubtitleStyle({ enabled: true });
@@ -269,7 +268,7 @@ Regras obrigatórias:
     setSubError(null);
     setSubSuccess(null);
     try {
-      const parsed = parseSubtitlesInput(pasteInput, startTime, clipDuration, clip.title);
+      const parsed = parseSubtitlesInput(pasteInput, startTime, clipDuration);
       if (parsed.length === 0) {
         throw new Error('Nenhuma legenda encontrada no texto colado.');
       }
@@ -654,11 +653,9 @@ Regras obrigatórias:
                     }
                     className="w-full bg-[#131924] border border-[#232C3B] rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
                   >
-                    <option value="top">Superior</option>
-                    <option value="middle">Centro</option>
                     <option value="bottom">Inferior (Zona Segura)</option>
-                    <option value="lower">Inferior Baixo (Mais abaixo)</option>
-                    <option value="lowest">Rodapé (Bem abaixo)</option>
+                    <option value="middle">Centro</option>
+                    <option value="top">Superior</option>
                   </select>
                 </div>
 
@@ -668,13 +665,11 @@ Regras obrigatórias:
                     value={subtitleStyle.fontSize}
                     onChange={(e) =>
                       onUpdateSubtitleStyle({
-                        fontSize: e.target.value as SubtitleFontSize,
+                        fontSize: e.target.value as 'sm' | 'md' | 'lg',
                       })
                     }
                     className="w-full bg-[#131924] border border-[#232C3B] rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
                   >
-                    <option value="xxs">Extra Pequeno (Discreto)</option>
-                    <option value="xs">Muito Pequeno (Compacto)</option>
                     <option value="sm">Pequeno</option>
                     <option value="md">Médio</option>
                     <option value="lg">Grande</option>

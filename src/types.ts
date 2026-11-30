@@ -4,9 +4,7 @@ export type VerticalFramingMode = 'crop' | 'blur-fit';
 
 export type SubtitleStylePreset = 'viral-bold' | 'clean-box' | 'minimal';
 
-export type SubtitlePosition = 'top' | 'middle' | 'bottom' | 'lower' | 'lowest';
-
-export type SubtitleFontSize = 'xxs' | 'xs' | 'sm' | 'md' | 'lg';
+export type SubtitlePosition = 'bottom' | 'middle' | 'top';
 
 export interface SubtitleCue {
   id: string;
@@ -19,7 +17,7 @@ export interface SubtitleStyleConfig {
   enabled: boolean;
   preset: SubtitleStylePreset;
   position: SubtitlePosition;
-  fontSize: SubtitleFontSize;
+  fontSize: 'sm' | 'md' | 'lg';
   highlightColor: string;
   uppercase: boolean;
 }
@@ -54,8 +52,8 @@ export interface VideoMetadata {
 export const DEFAULT_SUBTITLE_STYLE: SubtitleStyleConfig = {
   enabled: true,
   preset: 'viral-bold',
-  position: 'lower',
-  fontSize: 'sm',
+  position: 'bottom',
+  fontSize: 'md',
   highlightColor: '#FACC15',
   uppercase: true,
 };

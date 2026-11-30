@@ -313,14 +313,12 @@ export const normalizeRawCues = (
 };
 
 /**
- * Parses pasted subtitle text in either Gemini JSON format (direct cue array OR
- * full clip array containing `cues`) OR standard .SRT format.
+ * Parses pasted subtitle text in either Gemini JSON format OR standard .SRT format.
  */
 export const parseSubtitlesInput = (
   rawInput: string,
   clipStartSec: number,
-  clipDuration: number,
-  clipTitle?: string
+  clipDuration: number
 ): SubtitleCue[] => {
   const trimmed = rawInput.trim();
   if (!trimmed) return [];
@@ -328,46 +326,8 @@ export const parseSubtitlesInput = (
   const candidates = extractJsonCandidates(trimmed);
   for (const parsed of candidates) {
     if (Array.isArray(parsed)) {
-      // 1a. Try direct array of cues [{start, end, text}]
-      const directCues = normalizeRawCues(parsed, clipStartSec, clipDuration);
-      if (directCues.length > 0) return directCues;
-
-      // 1b. Handle full clips array [{title, start, end, cues: [...]}] pasted into subtitle box
-      const clipObjects = parsed.filter(
-        (item): item is Record<string, unknown> =>
-          Boolean(
-            item &&
-              typeof item === 'object' &&
-              Array.isArray(
-                (item as Record<string, unknown>).cues ??
-                  (item as Record<string, unknown>).subtitles ??
-                  (item as Record<string, unknown>).captions ??
-                  (item as Record<string, unknown>).legendas
-              )
-          )
-      );
-
-      if (clipObjects.length > 0) {
-        const normalizedTargetTitle = (clipTitle || '').trim().toLowerCase();
-        const matchedClip =
-          clipObjects.find((obj) => {
-            const t = String(obj.title ?? obj.titulo ?? '').trim().toLowerCase();
-            if (normalizedTargetTitle && t && t === normalizedTargetTitle) return true;
-            const st = parseFlexibleTime(obj.start ?? obj.inicio ?? -999);
-            return Math.abs(st - clipStartSec) <= 2;
-          }) || clipObjects[0];
-
-        const nestedCues =
-          matchedClip.cues ??
-          matchedClip.subtitles ??
-          matchedClip.captions ??
-          matchedClip.legendas;
-
-        if (Array.isArray(nestedCues)) {
-          const cues = normalizeRawCues(nestedCues, clipStartSec, clipDuration);
-          if (cues.length > 0) return cues;
-        }
-      }
+      const cues = normalizeRawCues(parsed, clipStartSec, clipDuration);
+      if (cues.length > 0) return cues;
     } else if (parsed && typeof parsed === 'object') {
       const obj = parsed as Record<string, unknown>;
       const nested =

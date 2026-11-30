@@ -218,67 +218,24 @@ export default function App() {
     setSubtitleStyle((prev) => ({ ...prev, ...updated }));
   };
 
-  // Structured Colab Payload including 9:16 vertical config, subtitle styling & cues/SRT
-  const colabPayload = useMemo(() => {
-    const fontSizeMap: Record<SubtitleStyleConfig['fontSize'], number> = {
-      xxs: 36,
-      xs: 44,
-      sm: 52,
-      md: 62,
-      lg: 74,
-    };
-    const positionMap: Record<
-      SubtitleStyleConfig['position'],
-      { alignment: number; marginV: number }
-    > = {
-      top: { alignment: 8, marginV: 240 },
-      middle: { alignment: 5, marginV: 0 },
-      bottom: { alignment: 2, marginV: 440 },
-      lower: { alignment: 2, marginV: 310 },
-      lowest: { alignment: 2, marginV: 190 },
-    };
-    const posCfg = positionMap[subtitleStyle.position] ?? positionMap.lower;
-
-    // Convert #RRGGBB to ASS &HBBGGRR&
-    const hex = (subtitleStyle.highlightColor || '#FACC15').replace('#', '');
-    const assHighlightColor =
-      hex.length === 6
-        ? `&H${hex.slice(4, 6)}${hex.slice(2, 4)}${hex.slice(0, 2)}&`.toUpperCase()
-        : '&H15CCFA&';
-
-    return {
+  // Structured Colab Payload including 9:16 vertical config & SRT subtitles
+  const colabPayload = useMemo(
+    () => ({
       videoUrl: youtubeUrlInput.trim() || 'https://www.youtube.com/watch?v=ciQOEETOSqc',
       burnSubtitles: subtitleStyle.enabled,
-      subtitleStyle: {
-        fontSize: fontSizeMap[subtitleStyle.fontSize] ?? 52,
-        alignment: posCfg.alignment,
-        marginV: posCfg.marginV,
-        preset: subtitleStyle.preset,
-        highlightColorAss: assHighlightColor,
-      },
-      cuts: clips.map((clip, index) => {
-        const formattedCues =
-          clip.cues && clip.cues.length > 0
-            ? clip.cues.map((c) => ({
-                start: c.start,
-                end: c.end,
-                text: subtitleStyle.uppercase ? c.text.toUpperCase() : c.text,
-              }))
-            : [];
-        return {
-          id: index + 1,
-          title: clip.title,
-          start: clip.start,
-          end: clip.end,
-          aspectRatio: clip.aspectRatio || defaultAspectRatio,
-          framingMode: clip.framingMode || defaultFramingMode,
-          cropX: clip.cropX ?? 50,
-          cues: formattedCues,
-          srt: formattedCues.length > 0 ? generateSrtContent(clip.cues || []) : '',
-        };
-      }),
-    };
-  }, [youtubeUrlInput, clips, defaultAspectRatio, defaultFramingMode, subtitleStyle]);
+      cuts: clips.map((clip, index) => ({
+        id: index + 1,
+        title: clip.title,
+        start: clip.start,
+        end: clip.end,
+        aspectRatio: clip.aspectRatio || defaultAspectRatio,
+        framingMode: clip.framingMode || defaultFramingMode,
+        cropX: clip.cropX ?? 50,
+        srt: clip.cues && clip.cues.length > 0 ? generateSrtContent(clip.cues) : '',
+      })),
+    }),
+    [youtubeUrlInput, clips, defaultAspectRatio, defaultFramingMode, subtitleStyle.enabled]
+  );
 
   const colabPythonScript = useMemo(() => {
     const serializedPayload = JSON.stringify(colabPayload, null, 2)
@@ -293,7 +250,7 @@ import sys
 import yt_dlp
 
 # ==========================================
-# PAYLOAD GERADO AUTOMATICAMENTE (9:16 + LEGENDAS ASS COM DESTAQUE)
+# PAYLOAD GERADO AUTOMATICAMENTE (9:16 + LEGENDAS SRT)
 # ==========================================
 dados_payload = """${serializedPayload}"""
 # ==========================================
@@ -301,12 +258,6 @@ dados_payload = """${serializedPayload}"""
 config = json.loads(dados_payload)
 url_video = config["videoUrl"]
 burn_subtitles = config.get("burnSubtitles", True)
-sub_cfg = config.get("subtitleStyle", {})
-sub_font_size = sub_cfg.get("fontSize", 52)
-sub_alignment = sub_cfg.get("alignment", 2)
-sub_margin_v = sub_cfg.get("marginV", 310)
-sub_preset = sub_cfg.get("preset", "viral-bold")
-sub_highlight = sub_cfg.get("highlightColorAss", "&H15CCFA&")
 output_original = "/content/video_completo.mp4"
 
 def para_segundos(tempo_str):
@@ -316,61 +267,6 @@ def para_segundos(tempo_str):
     if len(partes) == 2:
         return partes[0] * 60 + partes[1]
     return partes[0]
-
-def fmt_ass_time(sec):
-    sec = max(0.0, float(sec))
-    h = int(sec // 3600)
-    m = int((sec % 3600) // 60)
-    s = int(sec % 60)
-    cs = int(round((sec - int(sec)) * 100))
-    if cs >= 100:
-        cs = 99
-    return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
-
-def gerar_ass(cues, ass_path, width=1080, height=1920):
-    border_style = 3 if sub_preset == "clean-box" else 1
-    outline_val = 0 if sub_preset == "clean-box" else (2 if sub_preset == "minimal" else 5)
-    shadow_val = 0 if sub_preset == "clean-box" else 3
-    header = f"""[Script Info]
-ScriptType: v4.00+
-PlayResX: {width}
-PlayResY: {height}
-WrapStyle: 0
-ScaledBorderAndShadow: yes
-
-[V4+ Styles]
-Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,DejaVu Sans,{sub_font_size},&H00FFFFFF,&H00FFFFFF,&H00000000,&HAA000000,-1,0,0,0,100,100,0,0,{border_style},{outline_val},{shadow_val},{sub_alignment},80,80,{sub_margin_v},1
-
-[Events]
-Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-"""
-    lines = []
-    for cue in cues:
-        st = float(cue.get("start", 0))
-        en = max(st + 0.2, float(cue.get("end", st + 1.5)))
-        txt = str(cue.get("text", "")).strip()
-        if not txt:
-            continue
-        words = txt.split()
-        if sub_preset == "viral-bold" and len(words) > 0:
-            dur = en - st
-            step = dur / len(words)
-            for idx in range(len(words)):
-                w_st = st + idx * step
-                w_en = st + (idx + 1) * step if idx < len(words) - 1 else en
-                styled_words = []
-                for j, w in enumerate(words):
-                    if j == idx:
-                        styled_words.append(f"{{\\\\c{sub_highlight}}}{w}{{\\\\c&HFFFFFF&}}")
-                    else:
-                        styled_words.append(w)
-                lines.append(f"Dialogue: 0,{fmt_ass_time(w_st)},{fmt_ass_time(w_en)},Default,,0,0,0,,{' '.join(styled_words)}")
-        else:
-            lines.append(f"Dialogue: 0,{fmt_ass_time(st)},{fmt_ass_time(en)},Default,,0,0,0,,{txt}")
-
-    with open(ass_path, "w", encoding="utf-8") as f:
-        f.write(header + "\\n".join(lines) + "\\n")
 
 if not os.path.exists(output_original):
     print("Baixando vídeo mestre via yt-dlp...")
@@ -401,11 +297,9 @@ for corte in config["cuts"]:
     aspect_ratio = corte.get("aspectRatio", "9:16")
     framing = corte.get("framingMode", "crop")
     crop_x = corte.get("cropX", 50) / 100.0
-    cues = corte.get("cues", [])
     srt_text = corte.get("srt", "")
 
     nome_arquivo = f"/content/Corte_{corte['id']}_{titulo_limpo}_{aspect_ratio.replace(':', 'x')}.mp4"
-    ass_path = f"/content/legendas/Corte_{corte['id']}_{titulo_limpo}.ass"
     srt_path = f"/content/legendas/Corte_{corte['id']}_{titulo_limpo}.srt"
 
     filters = []
@@ -422,14 +316,11 @@ for corte in config["cuts"]:
                 f"crop='min(iw,ih*9/16)':ih:'(iw-min(iw,ih*9/16))*{crop_x:.2f}':0,scale=1080:1920"
             )
 
-    if burn_subtitles and len(cues) > 0:
-        if srt_text.strip():
-            with open(srt_path, "w", encoding="utf-8") as f:
-                f.write(srt_text)
-        w_res = 1080 if aspect_ratio == "9:16" else 1280
-        h_res = 1920 if aspect_ratio == "9:16" else 720
-        gerar_ass(cues, ass_path, w_res, h_res)
-        filters.append(f"ass='{ass_path}'")
+    if burn_subtitles and srt_text.strip():
+        with open(srt_path, "w", encoding="utf-8") as f:
+            f.write(srt_text)
+        style = "FontName=DejaVu Sans,FontSize=17,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BackColour=&H80000000,Outline=2,Shadow=1,Alignment=2,MarginV=68"
+        filters.append(f"subtitles='{srt_path}':force_style='{style}'")
 
     cmd = [
         "ffmpeg", "-y",

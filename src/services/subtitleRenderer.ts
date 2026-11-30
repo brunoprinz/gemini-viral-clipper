@@ -131,17 +131,11 @@ export const drawSubtitleOverlay = (
   const words = rawText.split(/\s+/).filter(Boolean);
   if (words.length === 0) return;
 
-  const sizeMultiplierMap: Record<SubtitleStyleConfig['fontSize'], number> = {
-    xxs: 0.028,
-    xs: 0.035,
-    sm: 0.042,
-    md: 0.05,
-    lg: 0.06,
-  };
-  const sizeMultiplier = sizeMultiplierMap[style.fontSize] ?? 0.042;
-  const fontSizePx = Math.max(13, Math.round(canvasWidth * sizeMultiplier));
+  const sizeMultiplier =
+    style.fontSize === 'sm' ? 0.042 : style.fontSize === 'lg' ? 0.062 : 0.052;
+  const fontSizePx = Math.max(18, Math.round(canvasWidth * sizeMultiplier));
   const lineHeight = Math.round(fontSizePx * 1.24);
-  const maxTextWidth = canvasWidth * 0.86;
+  const maxTextWidth = canvasWidth * 0.84;
 
   ctx.save();
   ctx.font = `800 ${fontSizePx}px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif`;
@@ -157,12 +151,8 @@ export const drawSubtitleOverlay = (
     centerY = canvasHeight * 0.16 + totalBlockHeight / 2;
   } else if (style.position === 'middle') {
     centerY = canvasHeight * 0.5;
-  } else if (style.position === 'lower') {
-    centerY = canvasHeight * 0.83 - totalBlockHeight / 2;
-  } else if (style.position === 'lowest') {
-    centerY = canvasHeight * 0.89 - totalBlockHeight / 2;
   } else {
-    // 'bottom'
+    // Bottom safe zone (above Reels/TikTok/Shorts buttons & caption area)
     centerY = canvasHeight * 0.76 - totalBlockHeight / 2;
   }
 

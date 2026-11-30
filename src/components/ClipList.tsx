@@ -3,8 +3,6 @@ import {
   AspectRatioMode,
   ClipSegment,
   ProcessingStatus,
-  SubtitleFontSize,
-  SubtitlePosition,
   SubtitleStyleConfig,
   SubtitleStylePreset,
   VerticalFramingMode,
@@ -284,42 +282,6 @@ export const ClipList: React.FC<ClipListProps> = ({
             <option value="viral-bold">Estilo: Viral Bold (Destaque)</option>
             <option value="clean-box">Estilo: Caixa Escura</option>
             <option value="minimal">Estilo: Minimalista</option>
-          </select>
-        </div>
-
-        <div className="space-y-1.5">
-          <span className="text-xs font-medium text-slate-400">Tamanho da Legenda</span>
-          <select
-            value={subtitleStyle.fontSize}
-            onChange={(e) =>
-              onUpdateSubtitleStyle({ fontSize: e.target.value as SubtitleFontSize })
-            }
-            disabled={!subtitleStyle.enabled}
-            className="w-full bg-[#131924] border border-[#232C3B] rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-cyan-500 disabled:opacity-40"
-          >
-            <option value="xxs">Extra Pequeno (Discreto)</option>
-            <option value="xs">Muito Pequeno (Compacto)</option>
-            <option value="sm">Pequeno (Padrão)</option>
-            <option value="md">Médio</option>
-            <option value="lg">Grande</option>
-          </select>
-        </div>
-
-        <div className="space-y-1.5 md:col-span-2">
-          <span className="text-xs font-medium text-slate-400">Posição na Tela</span>
-          <select
-            value={subtitleStyle.position}
-            onChange={(e) =>
-              onUpdateSubtitleStyle({ position: e.target.value as SubtitlePosition })
-            }
-            disabled={!subtitleStyle.enabled}
-            className="w-full bg-[#131924] border border-[#232C3B] rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-cyan-500 disabled:opacity-40"
-          >
-            <option value="top">Superior</option>
-            <option value="middle">Centro</option>
-            <option value="bottom">Inferior (Zona Segura)</option>
-            <option value="lower">Inferior Baixo (Um pouco mais abaixo)</option>
-            <option value="lowest">Rodapé (Bem abaixo)</option>
           </select>
         </div>
       </div>
