@@ -1,4 +1,6 @@
 {
   "name": "Gemini Viral Clipper",
-  "description": "AI-powered video clipper that identifies and extracts viral moments using local processing and Gemini intelligence."
+  "description": "Estúdio de cortes virais com conversão para formato vertical 9:16, legendas automáticas sincronizadas via Gemini e exportação MP4 ou Google Colab.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
