@@ -1,5 +1,9 @@
 import { ClipSegment, ExportSettings } from '../types';
-import { parseTimeStringToSeconds, resolveClipSubtitles } from './timeUtils';
+import {
+  parseTimeStringToSeconds,
+  resolveClipCallouts,
+  resolveClipSubtitles,
+} from './timeUtils';
 
 export interface ColabGeneratorOptions {
   clips: ClipSegment[];
@@ -25,11 +29,14 @@ export const generateColabPythonScript = ({
       cropMode: exportSettings.cropMode,
       panX: exportSettings.panX,
       subtitles: exportSettings.subtitles,
+      callouts: exportSettings.callouts,
     },
     cuts: clips.map((clip, index) => {
       const startSec = parseTimeStringToSeconds(clip.start);
       const endSec = parseTimeStringToSeconds(clip.end);
       const { cues } = resolveClipSubtitles(clip);
+      const { cues: calloutCues } = resolveClipCallouts(clip);
+
       const relativeCues = cues
         .filter((c) => c.endSec > startSec && c.startSec < endSec)
         .map((c) => ({
@@ -43,12 +50,27 @@ export const generateColabPythonScript = ({
           text: c.text,
         }));
 
+      const relativeCallouts = calloutCues
+        .filter((c) => c.endSec > startSec && c.startSec < endSec)
+        .map((c) => ({
+          start: Number(Math.max(0, c.startSec - startSec).toFixed(2)),
+          end: Number(
+            Math.max(
+              Math.max(0, c.startSec - startSec) + 0.2,
+              Math.min(endSec - startSec, c.endSec - startSec)
+            ).toFixed(2)
+          ),
+          text: c.text,
+          emoji: c.emoji || '',
+        }));
+
       return {
         id: index + 1,
         title: clip.title,
         startSec: Number(startSec.toFixed(2)),
         endSec: Number(endSec.toFixed(2)),
         subtitles: relativeCues,
+        callouts: relativeCallouts,
       };
     }),
   };
@@ -154,9 +176,12 @@ def build_karaoke_text(text: str, duration: float, style_preset: str, highlight:
     return " ".join(parts)
 
 
-def gerar_arquivo_ass(corte: dict, ass_path: str, width: int, height: int, sub_cfg: dict) -> bool:
+def gerar_arquivo_ass(corte: dict, ass_path: str, width: int, height: int, sub_cfg: dict, callout_cfg: dict) -> bool:
     cues = corte.get("subtitles", [])
-    if not sub_cfg.get("enabled", True) or not cues:
+    callouts = corte.get("callouts", [])
+    use_subs = bool(sub_cfg.get("enabled", True) and cues)
+    use_callouts = bool(callout_cfg.get("enabled", True) and callouts)
+    if not use_subs and not use_callouts:
         return False
 
     preset = sub_cfg.get("style", "viral")
@@ -200,6 +225,28 @@ def gerar_arquivo_ass(corte: dict, ass_path: str, width: int, height: int, sub_c
 
     margin_x = int(round(width * 0.08))
 
+    # Estilo TopLeft para ganchos no canto superior esquerdo (Alignment=7)
+    c_style = callout_cfg.get("style", "amber")
+    c_size_key = callout_cfg.get("fontSize", "md")
+    c_mult = 0.048 if c_size_key == "sm" else (0.076 if c_size_key == "lg" else 0.062)
+    c_font_size = max(28, int(round(ref_dim * c_mult)))
+    c_margin_l = int(round(width * 0.055))
+    c_margin_v = int(round(height * 0.065))
+    c_pad = max(10, int(round(c_font_size * 0.30)))
+
+    if c_style == "dark":
+        c_primary = "&H00FFFFFF"
+        c_outline_col = "&H1024110A"
+        c_back_col = "&H1024110A"
+    elif c_style == "alert":
+        c_primary = "&H00FFFFFF"
+        c_outline_col = "&H002626DC"
+        c_back_col = "&H002626DC"
+    else:  # amber
+        c_primary = "&H002A170F"
+        c_outline_col = "&H0015CCFA"
+        c_back_col = "&H0015CCFA"
+
     header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {width}
@@ -210,19 +257,31 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Default,DejaVu Sans,{font_size},{primary_col},{secondary_col},&H00000000,{back_col},-1,0,0,0,100,100,0,0,{border_style},{outline_size},2,{alignment},{margin_x},{margin_x},{margin_v},1
+Style: TopLeft,DejaVu Sans,{c_font_size},{c_primary},{c_primary},{c_outline_col},{c_back_col},-1,0,0,0,100,100,0,0,3,{c_pad},0,7,{c_margin_l},{margin_x},{c_margin_v},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
 
     lines = [header]
-    for cue in cues:
-        s_t = format_ass_time(cue["start"])
-        e_t = format_ass_time(cue["end"])
-        dur = max(0.2, float(cue["end"]) - float(cue["start"]))
-        styled_txt = build_karaoke_text(cue["text"], dur, preset, highlight)
-        if styled_txt:
-            lines.append(f"Dialogue: 0,{s_t},{e_t},Default,,0,0,0,,{styled_txt}")
+    if use_subs:
+        for cue in cues:
+            s_t = format_ass_time(cue["start"])
+            e_t = format_ass_time(cue["end"])
+            dur = max(0.2, float(cue["end"]) - float(cue["start"]))
+            styled_txt = build_karaoke_text(cue["text"], dur, preset, highlight)
+            if styled_txt:
+                lines.append(f"Dialogue: 0,{s_t},{e_t},Default,,0,0,0,,{styled_txt}")
+
+    if use_callouts:
+        for co in callouts:
+            s_t = format_ass_time(co["start"])
+            e_t = format_ass_time(co["end"])
+            emoji_part = co.get("emoji", "").strip()
+            text_part = co.get("text", "").strip()
+            combined = f"{emoji_part}  {text_part}".strip() if emoji_part and text_part else (emoji_part or text_part)
+            if combined:
+                lines.append(f"Dialogue: 1,{s_t},{e_t},TopLeft,,0,0,0,,{escape_ass_text(combined)}")
 
     with open(ass_path, "w", encoding="utf-8") as f:
         f.write("\\n".join(lines))
@@ -248,6 +307,19 @@ def exportar_cortes():
     crop_mode = SETTINGS.get("cropMode", "cover")
     pan_x = max(-1.0, min(1.0, float(SETTINGS.get("panX", 0.0))))
     sub_cfg = SETTINGS.get("subtitles", {})
+    callout_cfg = SETTINGS.get("callouts", {})
+
+    # Garante suporte a emojis coloridos no Linux/Colab quando houver ganchos com emoji
+    has_emojis = any(
+        co.get("emoji")
+        for c in CUTS
+        for co in c.get("callouts", [])
+    )
+    if has_emojis and callout_cfg.get("enabled", True) and os.path.exists("/usr/bin/apt-get"):
+        subprocess.run(
+            ["bash", "-lc", "fc-list | grep -qi 'Noto Color Emoji' || (apt-get update -qq && apt-get install -qq -y fonts-noto-color-emoji)"],
+            check=False,
+        )
 
     if aspect == "9:16":
         out_w, out_h = (1080, 1920) if res == "1080p" else (720, 1280)
@@ -261,16 +333,12 @@ def exportar_cortes():
         end_sec = float(corte["endSec"])
         duration = max(0.5, end_sec - start_sec)
 
-        # Busca em dois estágios para manter áudio, vídeo e legendas sincronizados sem drift
-        fast_seek = max(0.0, start_sec - 10.0)
-        accurate_seek = max(0.0, start_sec - fast_seek)
-
         titulo_limpo = re.sub(r'[\\\\/*?:"<>|!]', "", corte["title"]).strip().replace(" ", "_")
         sufixo = "9x16" if aspect == "9:16" else "16x9"
         out_mp4 = os.path.join(OUTPUT_DIR, f"Corte_{corte['id']:02d}_{titulo_limpo}_{sufixo}.mp4")
         ass_path = f"/content/corte_{corte['id']}.ass"
 
-        tem_legenda = gerar_arquivo_ass(corte, ass_path, out_w, out_h, sub_cfg)
+        tem_legenda = gerar_arquivo_ass(corte, ass_path, out_w, out_h, sub_cfg, callout_cfg)
         ass_escaped = ass_path.replace(":", "\\\\:")
 
         if aspect == "9:16":
@@ -316,14 +384,15 @@ def exportar_cortes():
                 vf += f",ass={ass_escaped}"
             map_args = ["-vf", vf]
 
+        # Importante: -ss antes de -i garante que o frame 0.000s do corte entre no filtro ASS
+        # já na posição correta, sem deslocar legendas e ganchos para frente.
         cmd = [
             "ffmpeg", "-y",
-            "-ss", f"{fast_seek:.3f}",
+            "-ss", f"{start_sec:.3f}",
             "-i", video_path,
-            "-ss", f"{accurate_seek:.3f}",
             "-t", f"{duration:.3f}",
             *map_args,
-            "-af", "aresample=async=1:first_pts=0",
+            "-af", "asetpts=PTS-STARTPTS,aresample=async=1:first_pts=0",
             "-c:v", "libx264",
             "-preset", "veryfast",
             "-crf", "20",

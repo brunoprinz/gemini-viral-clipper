@@ -56,6 +56,11 @@ export default function App() {
       fontSize: 'md',
       highlightWords: true,
     },
+    callouts: {
+      enabled: true,
+      style: 'amber',
+      fontSize: 'md',
+    },
   });
 
   useEffect(() => {
@@ -105,39 +110,58 @@ export default function App() {
 
       const first = parsed[0];
 
-      // Case 1: Full clips array (with optional subtitles)
+      // Case 1: Full clips array (with optional subtitles & callouts)
       if (
         typeof first === 'object' &&
         'start' in first &&
         'end' in first &&
         !('text' in first)
       ) {
-        const normalized: ClipSegment[] = parsed.map((item: any, idx: number) => ({
-          title: String(item.title || `Corte ${idx + 1}`),
-          start: String(item.start),
-          end: String(item.end),
-          description: String(item.description || ''),
-          subtitles: Array.isArray(item.subtitles)
-            ? item.subtitles.map((s: any) => ({
-                start: String(s.start ?? ''),
-                end: String(s.end ?? ''),
-                text: String(s.text ?? ''),
-              }))
-            : [],
-        }));
+        const normalized: ClipSegment[] = parsed.map((item: any, idx: number) => {
+          const rawCallouts = Array.isArray(item.callouts)
+            ? item.callouts
+            : Array.isArray(item.hooks)
+            ? item.hooks
+            : [];
+          return {
+            title: String(item.title || `Corte ${idx + 1}`),
+            start: String(item.start),
+            end: String(item.end),
+            description: String(item.description || ''),
+            subtitles: Array.isArray(item.subtitles)
+              ? item.subtitles.map((s: any) => ({
+                  start: String(s.start ?? ''),
+                  end: String(s.end ?? ''),
+                  text: String(s.text ?? ''),
+                }))
+              : [],
+            callouts: rawCallouts.map((co: any) => ({
+              start: String(co.start ?? ''),
+              end: String(co.end ?? ''),
+              text: String(co.text ?? ''),
+              emoji: co.emoji ? String(co.emoji) : '',
+            })),
+          };
+        });
         setClips(normalized);
         setSelectedClipIndex(0);
         const totalSubs = normalized.reduce(
           (acc, c) => acc + (c.subtitles?.length || 0),
           0
         );
+        const totalCallouts = normalized.reduce(
+          (acc, c) => acc + (c.callouts?.length || 0),
+          0
+        );
         setParseNotice(
-          `${normalized.length} corte(s) carregado(s) (${totalSubs} legendas sincronizadas).`
+          `${normalized.length} corte(s) carregado(s) (${totalSubs} legendas${
+            totalCallouts > 0 ? ` · ${totalCallouts} ganchos no topo esquerdo` : ''
+          }).`
         );
         return;
       }
 
-      // Case 2: Subtitles-only per clip response [{ clipIndex, subtitles: [...] }]
+      // Case 2: Subtitles-only per clip response [{ clipIndex, subtitles: [...], callouts?: [...] }]
       if (
         typeof first === 'object' &&
         'subtitles' in first &&
@@ -158,6 +182,11 @@ export default function App() {
               ? i
               : -1;
           if (targetIdx >= 0 && Array.isArray(entry.subtitles)) {
+            const rawCallouts = Array.isArray(entry.callouts)
+              ? entry.callouts
+              : Array.isArray(entry.hooks)
+              ? entry.hooks
+              : null;
             updated[targetIdx] = {
               ...updated[targetIdx],
               subtitles: entry.subtitles.map((s: any) => ({
@@ -165,6 +194,16 @@ export default function App() {
                 end: String(s.end ?? ''),
                 text: String(s.text ?? ''),
               })),
+              ...(rawCallouts
+                ? {
+                    callouts: rawCallouts.map((co: any) => ({
+                      start: String(co.start ?? ''),
+                      end: String(co.end ?? ''),
+                      text: String(co.text ?? ''),
+                      emoji: co.emoji ? String(co.emoji) : '',
+                    })),
+                  }
+                : {}),
             };
           }
         });
@@ -248,6 +287,14 @@ export default function App() {
           start: '00:03.3',
           end: '00:06.5',
           text: 'Edite ou cole o JSON do Gemini',
+        },
+      ],
+      callouts: [
+        {
+          start: '00:00.5',
+          end: '00:04.0',
+          emoji: '👀',
+          text: 'Olha isso!',
         },
       ],
     };

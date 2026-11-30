@@ -10,8 +10,10 @@ import {
   Eye,
   FileCode2,
   BookOpen,
+  MessageSquareQuote,
+  ExternalLink,
 } from 'lucide-react';
-import { ClipSegment, ExportSettings, SubtitleCue } from '../types';
+import { CalloutCue, ClipSegment, ExportSettings, SubtitleCue } from '../types';
 import {
   formatSecondsToTime,
   generateSrtForClip,
@@ -34,6 +36,19 @@ interface ClipListProps {
   onDeleteClip: (index: number) => void;
 }
 
+const CALLOUT_PRESETS: Array<{ emoji: string; text: string }> = [
+  { emoji: '👀', text: 'Olha isso!' },
+  { emoji: '✍️', text: 'Anota essa aí!' },
+  { emoji: '🤔', text: 'Quem é ele(a)?' },
+  { emoji: '🛑', text: 'Para tudo!' },
+  { emoji: '😱', text: 'É sério isso mesmo?' },
+  { emoji: '🤯', text: 'Wowww!!!' },
+  { emoji: '🔥', text: 'Inacreditável!' },
+  { emoji: '🚨', text: 'Presta atenção!' },
+];
+
+const QUICK_EMOJIS = ['👀', '✍️', '🤔', '🛑', '😱', '🤯', '🔥', '🚨', '💡', '❓', '😮', '⚡', '🎯', '👏', '📌', '💀'];
+
 export const ClipList: React.FC<ClipListProps> = ({
   clips,
   youtubeUrl,
@@ -43,7 +58,10 @@ export const ClipList: React.FC<ClipListProps> = ({
   onUpdateClip,
   onDeleteClip,
 }) => {
-  const [expandedSubtitlesIndex, setExpandedSubtitlesIndex] = useState<number | null>(null);
+  const [expandedPanel, setExpandedPanel] = useState<{
+    index: number;
+    tab: 'subtitles' | 'callouts';
+  } | null>(null);
   const [pasteSubtitleText, setPasteSubtitleText] = useState<string>('');
   const [pasteError, setPasteError] = useState<string | null>(null);
 
@@ -183,17 +201,79 @@ export const ClipList: React.FC<ClipListProps> = ({
     }
   };
 
+  // Callout handlers
+  const handleAddCallout = (
+    clipIndex: number,
+    preset?: { emoji: string; text: string }
+  ) => {
+    const clip = clips[clipIndex];
+    const existing = clip.callouts || [];
+    const clipStartSec = parseTimeStringToSeconds(clip.start);
+    const clipEndSec = parseTimeStringToSeconds(clip.end);
+
+    const lastEndSec =
+      existing.length > 0
+        ? parseTimeStringToSeconds(existing[existing.length - 1].end)
+        : clipStartSec;
+    const startSec = Math.min(clipEndSec - 1, lastEndSec + (existing.length > 0 ? 1 : 0.5));
+    const endSec = Math.min(clipEndSec, Math.max(startSec + 1, startSec + 3.5));
+
+    const nextCallout: CalloutCue = {
+      start: formatSecondsToTime(Math.max(clipStartSec, startSec), true),
+      end: formatSecondsToTime(endSec, true),
+      emoji: preset ? preset.emoji : '👀',
+      text: preset ? preset.text : 'Olha isso!',
+    };
+
+    onUpdateClip(clipIndex, {
+      ...clip,
+      callouts: [...existing, nextCallout],
+    });
+  };
+
+  const handleCalloutChange = (
+    clipIndex: number,
+    calloutIndex: number,
+    field: keyof CalloutCue,
+    value: string
+  ) => {
+    const clip = clips[clipIndex];
+    const nextCallouts = [...(clip.callouts || [])];
+    nextCallouts[calloutIndex] = { ...nextCallouts[calloutIndex], [field]: value };
+    onUpdateClip(clipIndex, { ...clip, callouts: nextCallouts });
+  };
+
+  const handleRemoveCallout = (clipIndex: number, calloutIndex: number) => {
+    const clip = clips[clipIndex];
+    const nextCallouts = (clip.callouts || []).filter((_, i) => i !== calloutIndex);
+    onUpdateClip(clipIndex, { ...clip, callouts: nextCallouts });
+  };
+
+  const toggleTab = (index: number, tab: 'subtitles' | 'callouts') => {
+    onSelectClip(index);
+    setPasteError(null);
+    if (expandedPanel && expandedPanel.index === index && expandedPanel.tab === tab) {
+      setExpandedPanel(null);
+    } else {
+      setExpandedPanel({ index, tab });
+    }
+  };
+
   if (clips.length === 0) return null;
 
   return (
     <div className="space-y-4">
       {clips.map((clip, index) => {
         const isSelected = selectedClipIndex === index;
-        const isExpanded = expandedSubtitlesIndex === index;
+        const isSubsExpanded =
+          expandedPanel?.index === index && expandedPanel.tab === 'subtitles';
+        const isCalloutsExpanded =
+          expandedPanel?.index === index && expandedPanel.tab === 'callouts';
         const startSec = parseTimeStringToSeconds(clip.start);
         const endSec = parseTimeStringToSeconds(clip.end);
         const durationSec = Math.max(0, endSec - startSec);
         const subtitleCount = (clip.subtitles || []).length;
+        const calloutCount = (clip.callouts || []).length;
         const { detectedMode } = resolveClipSubtitles(clip);
 
         return (
@@ -233,6 +313,14 @@ export const ClipList: React.FC<ClipListProps> = ({
                         ? `${subtitleCount} legendas`
                         : 'Sem legendas'}
                     </span>
+                    {calloutCount > 0 && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-amber-300">
+                          {calloutCount} gancho(s)
+                        </span>
+                      </>
+                    )}
                   </div>
                 </button>
 
@@ -266,12 +354,12 @@ export const ClipList: React.FC<ClipListProps> = ({
                 </p>
               )}
 
-              {/* Action Row: Python Colab Generator */}
+              {/* Action Row: Python Colab Generator + Editors */}
               <div className="flex flex-wrap items-center gap-2.5">
                 <button
                   type="button"
                   onClick={() => handleDownloadPython(clip, index)}
-                  className="flex-1 min-w-[180px] flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg text-sm font-semibold bg-blue-600 hover:bg-blue-500 text-white transition-colors whitespace-nowrap"
+                  className="flex-1 min-w-[175px] flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg text-sm font-semibold bg-blue-600 hover:bg-blue-500 text-white transition-colors whitespace-nowrap"
                 >
                   <FileCode2 size={16} />
                   {exportSettings.aspectRatio === '9:16'
@@ -282,7 +370,7 @@ export const ClipList: React.FC<ClipListProps> = ({
                 <button
                   type="button"
                   onClick={() => handleDownloadNotebook(clip, index)}
-                  className="flex items-center gap-1.5 py-2.5 px-3.5 rounded-lg text-xs font-semibold bg-[#091024] hover:bg-[#1b2b57] border border-blue-800 text-white transition-colors whitespace-nowrap"
+                  className="flex items-center gap-1.5 py-2.5 px-3 rounded-lg text-xs font-semibold bg-[#091024] hover:bg-[#1b2b57] border border-blue-800 text-white transition-colors whitespace-nowrap"
                   title="Baixar Notebook pronto para abrir no Google Colab"
                 >
                   <BookOpen size={14} className="text-blue-300" />
@@ -291,16 +379,30 @@ export const ClipList: React.FC<ClipListProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => {
-                    onSelectClip(index);
-                    setExpandedSubtitlesIndex(isExpanded ? null : index);
-                    setPasteError(null);
-                  }}
-                  className="flex items-center gap-1.5 py-2.5 px-3.5 rounded-lg text-xs font-medium bg-[#091024] hover:bg-[#1b2b57] border border-blue-800 text-white transition-colors whitespace-nowrap"
+                  onClick={() => toggleTab(index, 'subtitles')}
+                  className={`flex items-center gap-1.5 py-2.5 px-3 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap text-white ${
+                    isSubsExpanded
+                      ? 'bg-blue-700 border-blue-400'
+                      : 'bg-[#091024] hover:bg-[#1b2b57] border-blue-800'
+                  }`}
                 >
                   <Subtitles size={15} className="text-blue-300" />
                   Legendas ({subtitleCount})
-                  {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                  {isSubsExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => toggleTab(index, 'callouts')}
+                  className={`flex items-center gap-1.5 py-2.5 px-3 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap text-white ${
+                    isCalloutsExpanded
+                      ? 'bg-blue-700 border-blue-400'
+                      : 'bg-[#091024] hover:bg-[#1b2b57] border-blue-800'
+                  }`}
+                >
+                  <MessageSquareQuote size={15} className="text-amber-300" />
+                  Ganchos ({calloutCount})
+                  {isCalloutsExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                 </button>
 
                 {subtitleCount > 0 && (
@@ -318,7 +420,7 @@ export const ClipList: React.FC<ClipListProps> = ({
             </div>
 
             {/* Expandable Subtitle Editor & Local JSON Importer */}
-            {isExpanded && (
+            {isSubsExpanded && (
               <div className="border-t border-blue-900/60 bg-[#091024] p-5 rounded-b-xl space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -443,6 +545,147 @@ export const ClipList: React.FC<ClipListProps> = ({
                     <p className="text-xs text-red-300">{pasteError}</p>
                   )}
                 </div>
+              </div>
+            )}
+
+            {/* Expandable Top-Left Viral Callouts Editor */}
+            {isCalloutsExpanded && (
+              <div className="border-t border-blue-900/60 bg-[#091024] p-5 rounded-b-xl space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-sm font-semibold text-white">
+                      Ganchos no Canto Superior Esquerdo (Opcional)
+                    </h4>
+                    <p className="text-xs text-slate-200">
+                      Adicione frases curtas ou emojis em momentos estratégicos para aumentar retenção.
+                    </p>
+                  </div>
+
+                  <a
+                    href="https://clubmartech.com.br/ferramenta/emojis/"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-300 hover:text-white underline"
+                  >
+                    <ExternalLink size={13} />
+                    Biblioteca de Emojis
+                  </a>
+                </div>
+
+                {/* 1-Click Viral Phrase Presets */}
+                <div className="space-y-1.5">
+                  <span className="block text-[11px] text-slate-200">
+                    Adicionar frase rápida (1 clique):
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {CALLOUT_PRESETS.map((preset) => (
+                      <button
+                        key={preset.text}
+                        type="button"
+                        onClick={() => handleAddCallout(index, preset)}
+                        className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[#0F1933] hover:bg-blue-600 border border-blue-800 text-white transition-colors whitespace-nowrap"
+                      >
+                        {preset.emoji} {preset.text}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Quick Emoji Palette */}
+                <div className="space-y-1.5">
+                  <span className="block text-[11px] text-slate-200">
+                    Inserir apenas emoji/reação (ou cole qualquer emoji copiado):
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {QUICK_EMOJIS.map((em) => (
+                      <button
+                        key={em}
+                        type="button"
+                        onClick={() =>
+                          handleAddCallout(index, { emoji: em, text: '' })
+                        }
+                        className="w-8 h-8 rounded-lg text-base bg-[#0F1933] hover:bg-blue-600 border border-blue-800 flex items-center justify-center transition-colors"
+                        title={`Inserir ${em}`}
+                      >
+                        {em}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Callout Cue List */}
+                <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                  {(clip.callouts || []).length === 0 ? (
+                    <div className="text-xs text-slate-200 py-4 text-center border border-dashed border-blue-900 rounded-lg">
+                      Nenhum gancho adicionado ainda. Clique em uma frase rápida acima para inserir.
+                    </div>
+                  ) : (
+                    (clip.callouts || []).map((co, coIdx) => (
+                      <div
+                        key={coIdx}
+                        className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 bg-[#0F1933] p-2 rounded-lg border border-blue-900/60"
+                      >
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <input
+                            type="text"
+                            value={co.start}
+                            onChange={(e) =>
+                              handleCalloutChange(index, coIdx, 'start', e.target.value)
+                            }
+                            className="w-20 bg-[#091024] border border-blue-800 rounded px-2 py-1 text-xs font-mono tabular-nums text-white outline-none focus:border-blue-400"
+                            placeholder="00:10.0"
+                          />
+                          <span className="text-slate-200 text-xs">→</span>
+                          <input
+                            type="text"
+                            value={co.end}
+                            onChange={(e) =>
+                              handleCalloutChange(index, coIdx, 'end', e.target.value)
+                            }
+                            className="w-20 bg-[#091024] border border-blue-800 rounded px-2 py-1 text-xs font-mono tabular-nums text-white outline-none focus:border-blue-400"
+                            placeholder="00:13.5"
+                          />
+                        </div>
+                        <input
+                          type="text"
+                          value={co.emoji || ''}
+                          onChange={(e) =>
+                            handleCalloutChange(index, coIdx, 'emoji', e.target.value)
+                          }
+                          className="w-14 text-center bg-[#091024] border border-blue-800 rounded px-2 py-1 text-sm text-white outline-none focus:border-blue-400"
+                          placeholder="👀"
+                          title="Emoji (cole ou digite)"
+                        />
+                        <input
+                          type="text"
+                          value={co.text}
+                          onChange={(e) =>
+                            handleCalloutChange(index, coIdx, 'text', e.target.value)
+                          }
+                          className="flex-1 bg-[#091024] border border-blue-800 rounded px-2.5 py-1 text-xs text-white outline-none focus:border-blue-400"
+                          placeholder="Ex: Olha isso! / Anota essa aí!"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveCallout(index, coIdx)}
+                          className="p-1.5 text-slate-200 hover:text-red-300 self-end sm:self-center"
+                          title="Remover gancho"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => handleAddCallout(index)}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-300 hover:text-white"
+                >
+                  <Plus size={14} />
+                  Adicionar gancho personalizado
+                </button>
               </div>
             )}
           </div>

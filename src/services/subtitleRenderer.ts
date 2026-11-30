@@ -1,4 +1,10 @@
-import { ExportSettings, ResolvedSubtitleCue, SubtitleSettings } from '../types';
+import {
+  CalloutSettings,
+  ExportSettings,
+  ResolvedCalloutCue,
+  ResolvedSubtitleCue,
+  SubtitleSettings,
+} from '../types';
 
 export interface OutputDimensions {
   width: number;
@@ -258,3 +264,122 @@ export const drawSubtitleOverlay = (
 
   ctx.restore();
 };
+
+/**
+ * Draws an optional short viral reaction badge / callout in the top-left corner.
+ */
+export const drawCalloutOverlay = (
+  ctx: CanvasRenderingContext2D,
+  canvasWidth: number,
+  canvasHeight: number,
+  currentTimeSec: number,
+  callouts: ResolvedCalloutCue[],
+  calloutSettings: CalloutSettings
+) => {
+  if (!calloutSettings.enabled || callouts.length === 0) return;
+
+  const active = callouts.find(
+    (c) => currentTimeSec >= c.startSec && currentTimeSec <= c.endSec
+  );
+  if (!active) return;
+
+  const refDim = Math.min(canvasWidth, canvasHeight);
+  const sizeMult =
+    calloutSettings.fontSize === 'sm'
+      ? 0.048
+      : calloutSettings.fontSize === 'lg'
+      ? 0.076
+      : 0.062;
+  const fontSize = Math.max(16, Math.round(refDim * sizeMult));
+  const emojiSize = Math.round(fontSize * 1.15);
+
+  const label = [active.emoji, active.text].filter(Boolean).join(' ').trim();
+  if (!label) return;
+
+  ctx.save();
+  ctx.font = `800 ${fontSize}px "Plus Jakarta Sans", "Inter", system-ui, -apple-system, sans-serif`;
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+
+  const maxBadgeWidth = canvasWidth * 0.72;
+  const padX = Math.round(fontSize * 0.65);
+  const padY = Math.round(fontSize * 0.45);
+  const marginLeft = Math.round(canvasWidth * 0.055);
+  const marginTop = Math.round(canvasHeight * 0.065);
+
+  // Wrap text if needed inside max width
+  const words = active.text.trim().split(/\s+/).filter(Boolean);
+  const lines: string[] = [];
+  let line = '';
+  const emojiPrefix = active.emoji ? `${active.emoji}  ` : '';
+  const emojiPrefixW = emojiPrefix ? ctx.measureText(emojiPrefix).width : 0;
+
+  if (words.length === 0 && active.emoji) {
+    lines.push(active.emoji);
+  } else {
+    words.forEach((word, idx) => {
+      const candidate = line ? `${line} ${word}` : word;
+      const prefixW = lines.length === 0 && idx === 0 ? emojiPrefixW : lines.length === 0 ? emojiPrefixW : 0;
+      if (line && ctx.measureText(candidate).width + prefixW > maxBadgeWidth - padX * 2) {
+        lines.push(line);
+        line = word;
+      } else {
+        line = candidate;
+      }
+    });
+    if (line) lines.push(line);
+  }
+
+  const lineHeight = Math.round(fontSize * 1.25);
+  const textWidths = lines.map(
+    (l, i) => ctx.measureText(i === 0 && words.length > 0 ? `${emojiPrefix}${l}` : l).width
+  );
+  const contentW = Math.max(...textWidths, emojiSize);
+  const boxW = Math.min(maxBadgeWidth, contentW + padX * 2);
+  const boxH = lines.length * lineHeight + padY * 1.4;
+  const radius = Math.round(fontSize * 0.42);
+
+  // Colors per preset
+  let bgFill = '#FACC15';
+  let textColor = '#0F172A';
+  let borderStroke = 'rgba(0, 0, 0, 0.25)';
+
+  if (calloutSettings.style === 'dark') {
+    bgFill = 'rgba(10, 17, 36, 0.90)';
+    textColor = '#FFFFFF';
+    borderStroke = 'rgba(59, 130, 246, 0.85)';
+  } else if (calloutSettings.style === 'alert') {
+    bgFill = '#DC2626';
+    textColor = '#FFFFFF';
+    borderStroke = 'rgba(255, 255, 255, 0.35)';
+  }
+
+  // Draw badge container with subtle shadow
+  ctx.save();
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.5)';
+  ctx.shadowBlur = Math.round(fontSize * 0.6);
+  ctx.shadowOffsetY = Math.round(fontSize * 0.16);
+  ctx.fillStyle = bgFill;
+  ctx.strokeStyle = borderStroke;
+  ctx.lineWidth = Math.max(1.5, Math.round(fontSize * 0.08));
+  ctx.beginPath();
+  if (typeof ctx.roundRect === 'function') {
+    ctx.roundRect(marginLeft, marginTop, boxW, boxH, radius);
+  } else {
+    ctx.rect(marginLeft, marginTop, boxW, boxH);
+  }
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+
+  // Draw text lines
+  ctx.fillStyle = textColor;
+  lines.forEach((l, idx) => {
+    const lineText = idx === 0 && words.length > 0 ? `${emojiPrefix}${l}` : l;
+    const textY = marginTop + padY * 0.7 + idx * lineHeight + lineHeight / 2;
+    ctx.fillText(lineText, marginLeft + padX, textY);
+  });
+
+  ctx.restore();
+};
+

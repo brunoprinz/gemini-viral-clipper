@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Copy, ExternalLink, Check, Subtitles, Sparkles } from 'lucide-react';
+import { Copy, ExternalLink, Check, Subtitles, Sparkles, MessageSquarePlus } from 'lucide-react';
 import { ClipSegment } from '../types';
 
 interface GeminiIntegrationProps {
@@ -19,6 +19,7 @@ export const GeminiIntegration: React.FC<GeminiIntegrationProps> = ({
   const [promptMode, setPromptMode] = useState<PromptMode>('full');
   const [pacing, setPacing] = useState<CaptionPacing>('youtube-strict');
   const [language, setLanguage] = useState<CaptionLanguage>('pt');
+  const [includeCallouts, setIncludeCallouts] = useState<boolean>(true);
 
   const promptText = useMemo(() => {
     const hasYoutube = youtubeUrl.trim().length > 0;
@@ -42,6 +43,19 @@ export const GeminiIntegration: React.FC<GeminiIntegrationProps> = ({
         ? 'Split subtitles into short captions of 2 to 5 words per cue, anchored to the exact YouTube transcript timestamps without drifting over time.'
         : 'Split subtitles into readable phrases aligned directly with the YouTube transcript timestamps.';
 
+    const calloutRule = includeCallouts
+      ? `\nOPTIONAL TOP-LEFT VIRAL CALLOUTS ("callouts"):
+- For each clip, identify 1 to 3 strategic moments (2 to 4 seconds each) where a short reaction popup in the top-left corner will boost curiosity and retention.
+- Use punchy Brazilian Portuguese reactions such as: "Olha isso!", "Anota essa aí!" (for tips), "Quem é ele?" / "Quem é ela?", "Para tudo!", "É sério isso mesmo?", "Wowww!!!", "Inacreditável!", "Presta atenção!", paired with 1 expressive emoji ("👀", "✍️", "🤔", "🛑", "😱", "🤯", "🔥", "🚨").`
+      : '';
+
+    const calloutJsonSnippet = includeCallouts
+      ? `,
+    "callouts": [
+      { "start": "MM:SS.d", "end": "MM:SS.d", "emoji": "🤯", "text": "Olha isso!" }
+    ]`
+      : '';
+
     if (promptMode === 'subtitles-only') {
       const clipRangesText =
         clips.length > 0
@@ -63,7 +77,7 @@ CRITICAL RULES FOR SUBTITLES:
 - ${pacingRule}
 - ${langRule}
 - Use EXACT video timeline timestamps in "MM:SS.d" or "HH:MM:SS.d" format (example: "01:14.2" to "01:17.8") copied strictly from the YouTube transcript without drift.
-- Ensure zero overlapping timestamps.
+- Ensure zero overlapping timestamps.${calloutRule}
 - NEVER use unescaped double quotes (") inside any string value; use single quotes (') if quoting speech.
 - Return ONLY a valid JSON array (no markdown fences, no code blocks, no extra commentary).
 
@@ -74,7 +88,7 @@ Exact JSON structure:
     "title": "Clip Title",
     "subtitles": [
       { "start": "00:10.0", "end": "00:13.4", "text": "Trecho exato conforme a legenda do YouTube" }
-    ]
+    ]${calloutJsonSnippet}
   }
 ]`;
     }
@@ -92,7 +106,8 @@ CRITICAL RULE FOR SUBTITLES (NO DRIFT):
 - ${sourceSyncRule}
 - ${pacingRule}
 - ${langRule}
-- Subtitle timestamps MUST match the exact YouTube transcript timeline in "MM:SS.d" or "HH:MM:SS.d" format between the clip's "start" and "end".
+- The VERY FIRST subtitle of each clip MUST start right at the clip's "start" timestamp with the exact words spoken at that moment (never skip the opening sentence to the next transcript block).
+- Subtitle timestamps MUST match the exact YouTube transcript timeline in "MM:SS.d" or "HH:MM:SS.d" format between the clip's "start" and "end".${calloutRule}
 
 For each segment, identify:
 1. A high "Retenção Inicial" hook in the first 3 seconds.
@@ -111,10 +126,10 @@ Exact JSON structure:
     "description": "Explicação detalhada: 1. Gatilho psicológico. 2. Por que gera retenção. 3. Sugestão de gancho visual.",
     "subtitles": [
       { "start": "MM:SS.d", "end": "MM:SS.d", "text": "Trecho exato da legenda do YouTube" }
-    ]
+    ]${calloutJsonSnippet}
   }
 ]`;
-  }, [promptMode, pacing, language, clips, youtubeUrl]);
+  }, [promptMode, pacing, language, includeCallouts, clips, youtubeUrl]);
 
   const handleCopy = async () => {
     await navigator.clipboard.writeText(promptText);
@@ -233,6 +248,19 @@ Exact JSON structure:
             </button>
           </div>
         </div>
+
+        <button
+          type="button"
+          onClick={() => setIncludeCallouts((v) => !v)}
+          className={`px-3 py-1.5 rounded-md border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap text-white ${
+            includeCallouts
+              ? 'bg-blue-600 border-blue-400'
+              : 'bg-[#091024] border-blue-900/70 hover:bg-[#162347]'
+          }`}
+        >
+          <MessageSquarePlus size={14} />
+          Ganchos Topo Esquerdo: {includeCallouts ? 'Incluídos' : 'Opcional (Desativado)'}
+        </button>
       </div>
 
       <div className="space-y-4">

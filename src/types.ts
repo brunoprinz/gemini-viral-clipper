@@ -10,12 +10,27 @@ export interface ResolvedSubtitleCue {
   text: string;
 }
 
+export interface CalloutCue {
+  start: string;
+  end: string;
+  text: string;
+  emoji?: string;
+}
+
+export interface ResolvedCalloutCue {
+  startSec: number;
+  endSec: number;
+  text: string;
+  emoji?: string;
+}
+
 export interface ClipSegment {
   title: string;
   start: string; // Format "MM:SS" or "HH:MM:SS"
   end: string;   // Format "MM:SS" or "HH:MM:SS"
   description: string;
   subtitles?: SubtitleCue[];
+  callouts?: CalloutCue[];
   subtitleTimingMode?: 'auto' | 'absolute' | 'relative';
 }
 
@@ -39,6 +54,7 @@ export type SubtitleStylePreset = 'viral' | 'boxed' | 'classic';
 export type SubtitlePosition = 'bottom' | 'lower-third' | 'center';
 export type SubtitleFontSize = 'sm' | 'md' | 'lg';
 export type ExportResolution = '720p' | '1080p';
+export type CalloutStylePreset = 'amber' | 'dark' | 'alert';
 
 export interface SubtitleSettings {
   enabled: boolean;
@@ -48,10 +64,17 @@ export interface SubtitleSettings {
   highlightWords: boolean;
 }
 
+export interface CalloutSettings {
+  enabled: boolean;
+  style: CalloutStylePreset;
+  fontSize: SubtitleFontSize;
+}
+
 export interface ExportSettings {
   aspectRatio: AspectRatioMode;
   resolution: ExportResolution;
   cropMode: VerticalCropMode;
   panX: number; // -1 (left) to 1 (right), 0 = center
   subtitles: SubtitleSettings;
+  callouts: CalloutSettings;
 }

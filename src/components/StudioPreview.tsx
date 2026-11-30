@@ -8,8 +8,10 @@ import {
   Monitor,
   Sliders,
   Subtitles,
+  MessageSquareQuote,
 } from 'lucide-react';
 import {
+  CalloutStylePreset,
   ClipSegment,
   ExportSettings,
   SubtitlePosition,
@@ -19,9 +21,11 @@ import {
 import {
   formatSecondsToTime,
   parseTimeStringToSeconds,
+  resolveClipCallouts,
   resolveClipSubtitles,
 } from '../services/timeUtils';
 import {
+  drawCalloutOverlay,
   drawSubtitleOverlay,
   renderVideoFrameToCanvas,
 } from '../services/subtitleRenderer';
@@ -65,6 +69,14 @@ export const StudioPreview: React.FC<StudioPreviewProps> = ({
     [selectedClip]
   );
 
+  const { cues: calloutCues } = useMemo(
+    () =>
+      selectedClip
+        ? resolveClipCallouts(selectedClip)
+        : { cues: [], detectedMode: 'absolute' as const },
+    [selectedClip]
+  );
+
   // Sync video position when clip changes
   useEffect(() => {
     const video = videoRef.current;
@@ -75,7 +87,7 @@ export const StudioPreview: React.FC<StudioPreviewProps> = ({
     setCurrentTime(clipStart);
   }, [selectedClip, clipStart, videoUrl]);
 
-  // Draw frame loop onto Canvas (WYSIWYG 9:16 + Subtitles)
+  // Draw frame loop onto Canvas (WYSIWYG 9:16/16:9 + Subtitles + Top-Left Callout)
   useEffect(() => {
     const canvas = canvasRef.current;
     const video = videoRef.current;
@@ -114,6 +126,14 @@ export const StudioPreview: React.FC<StudioPreviewProps> = ({
           cues,
           exportSettings.subtitles
         );
+        drawCalloutOverlay(
+          ctx,
+          previewWidth,
+          previewHeight,
+          t,
+          calloutCues,
+          exportSettings.callouts
+        );
       } else {
         ctx.fillStyle = '#091024';
         ctx.fillRect(0, 0, previewWidth, previewHeight);
@@ -121,7 +141,7 @@ export const StudioPreview: React.FC<StudioPreviewProps> = ({
         ctx.font = '500 13px "DM Sans", sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText(
-          videoUrl ? 'Carregando prévia...' : 'Prévia das legendas e corte 9:16',
+          videoUrl ? 'Carregando prévia...' : 'Prévia das legendas e ganchos',
           previewWidth / 2,
           previewHeight / 2 - 12
         );
@@ -132,6 +152,14 @@ export const StudioPreview: React.FC<StudioPreviewProps> = ({
           cues.length > 0 ? cues[0].startSec + 0.05 : 0,
           cues,
           exportSettings.subtitles
+        );
+        drawCalloutOverlay(
+          ctx,
+          previewWidth,
+          previewHeight,
+          calloutCues.length > 0 ? calloutCues[0].startSec + 0.05 : 0,
+          calloutCues,
+          exportSettings.callouts
         );
       }
 
@@ -153,6 +181,7 @@ export const StudioPreview: React.FC<StudioPreviewProps> = ({
     clipStart,
     clipEnd,
     cues,
+    calloutCues,
     exportSettings,
     currentTime,
   ]);
@@ -182,6 +211,14 @@ export const StudioPreview: React.FC<StudioPreviewProps> = ({
         cues,
         exportSettings.subtitles
       );
+      drawCalloutOverlay(
+        ctx,
+        canvas.width,
+        canvas.height,
+        video.currentTime,
+        calloutCues,
+        exportSettings.callouts
+      );
     };
 
     video.addEventListener('seeked', onSeeked);
@@ -190,7 +227,7 @@ export const StudioPreview: React.FC<StudioPreviewProps> = ({
       video.removeEventListener('seeked', onSeeked);
       video.removeEventListener('loadeddata', onSeeked);
     };
-  }, [videoUrl, cues, exportSettings]);
+  }, [videoUrl, cues, calloutCues, exportSettings]);
 
   const togglePlay = async () => {
     const video = videoRef.current;
@@ -232,6 +269,13 @@ export const StudioPreview: React.FC<StudioPreviewProps> = ({
     onChangeSettings({
       ...exportSettings,
       subtitles: { ...exportSettings.subtitles, ...partial },
+    });
+  };
+
+  const updateCallouts = (partial: Partial<ExportSettings['callouts']>) => {
+    onChangeSettings({
+      ...exportSettings,
+      callouts: { ...exportSettings.callouts, ...partial },
     });
   };
 
@@ -386,57 +430,57 @@ export const StudioPreview: React.FC<StudioPreviewProps> = ({
         {exportSettings.aspectRatio === '9:16' && (
           <>
             <div className="grid grid-cols-3 gap-1.5">
-            {(
-              [
-                { id: 'cover', label: 'Zoom (Cortar)' },
-                { id: 'blur-fit', label: 'Fundo Blur' },
-                { id: 'letterbox', label: 'Fundo Preto' },
-              ] as { id: VerticalCropMode; label: string }[]
-            ).map((mode) => (
-              <button
-                key={mode.id}
-                type="button"
-                onClick={() =>
-                  onChangeSettings({ ...exportSettings, cropMode: mode.id })
-                }
-                className={`py-2 px-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap text-white ${
-                  exportSettings.cropMode === mode.id
-                    ? 'bg-blue-600 border-blue-400 font-semibold'
-                    : 'bg-[#091024] border-blue-900/70 hover:bg-[#162347]'
-                }`}
-              >
-                {mode.label}
-              </button>
-            ))}
-          </div>
-
-          {exportSettings.cropMode === 'cover' && (
-            <div className="space-y-1">
-              <div className="flex justify-between text-[11px] text-slate-200">
-                <span>Foco Horizontal</span>
-                <span className="font-mono tabular-nums text-white">
-                  {exportSettings.panX === 0
-                    ? 'Centro'
-                    : exportSettings.panX < 0
-                    ? `Esq ${Math.abs(Math.round(exportSettings.panX * 100))}%`
-                    : `Dir ${Math.round(exportSettings.panX * 100)}%`}
-                </span>
-              </div>
-              <input
-                type="range"
-                min={-1}
-                max={1}
-                step={0.05}
-                value={exportSettings.panX}
-                onChange={(e) =>
-                  onChangeSettings({
-                    ...exportSettings,
-                    panX: parseFloat(e.target.value),
-                  })
-                }
-                className="w-full accent-blue-500 cursor-pointer"
-              />
+              {(
+                [
+                  { id: 'cover', label: 'Zoom (Cortar)' },
+                  { id: 'blur-fit', label: 'Fundo Blur' },
+                  { id: 'letterbox', label: 'Fundo Preto' },
+                ] as { id: VerticalCropMode; label: string }[]
+              ).map((mode) => (
+                <button
+                  key={mode.id}
+                  type="button"
+                  onClick={() =>
+                    onChangeSettings({ ...exportSettings, cropMode: mode.id })
+                  }
+                  className={`py-2 px-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap text-white ${
+                    exportSettings.cropMode === mode.id
+                      ? 'bg-blue-600 border-blue-400 font-semibold'
+                      : 'bg-[#091024] border-blue-900/70 hover:bg-[#162347]'
+                  }`}
+                >
+                  {mode.label}
+                </button>
+              ))}
             </div>
+
+            {exportSettings.cropMode === 'cover' && (
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px] text-slate-200">
+                  <span>Foco Horizontal</span>
+                  <span className="font-mono tabular-nums text-white">
+                    {exportSettings.panX === 0
+                      ? 'Centro'
+                      : exportSettings.panX < 0
+                      ? `Esq ${Math.abs(Math.round(exportSettings.panX * 100))}%`
+                      : `Dir ${Math.round(exportSettings.panX * 100)}%`}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={-1}
+                  max={1}
+                  step={0.05}
+                  value={exportSettings.panX}
+                  onChange={(e) =>
+                    onChangeSettings({
+                      ...exportSettings,
+                      panX: parseFloat(e.target.value),
+                    })
+                  }
+                  className="w-full accent-blue-500 cursor-pointer"
+                />
+              </div>
             )}
           </>
         )}
@@ -466,7 +510,6 @@ export const StudioPreview: React.FC<StudioPreviewProps> = ({
 
         {exportSettings.subtitles.enabled && (
           <div className="space-y-3">
-            {/* Style Preset */}
             <div className="grid grid-cols-3 gap-1.5">
               {(
                 [
@@ -490,7 +533,6 @@ export const StudioPreview: React.FC<StudioPreviewProps> = ({
               ))}
             </div>
 
-            {/* Position & Size */}
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <span className="block text-[11px] text-slate-200 mb-1">
@@ -560,6 +602,82 @@ export const StudioPreview: React.FC<StudioPreviewProps> = ({
                 className="accent-blue-500 w-4 h-4 rounded cursor-pointer"
               />
             </label>
+          </div>
+        )}
+      </div>
+
+      {/* Optional Top-Left Viral Callout Controls */}
+      <div className="space-y-3 pt-2 border-t border-blue-900/60">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-medium text-white flex items-center gap-1.5">
+            <MessageSquareQuote size={14} className="text-blue-300" />
+            Ganchos Topo Esquerdo (Opcional)
+          </span>
+          <button
+            type="button"
+            onClick={() =>
+              updateCallouts({ enabled: !exportSettings.callouts.enabled })
+            }
+            className={`px-2.5 py-1 text-xs font-semibold rounded-md border transition-colors text-white ${
+              exportSettings.callouts.enabled
+                ? 'bg-emerald-600 border-emerald-500'
+                : 'bg-[#091024] border-blue-900/70'
+            }`}
+          >
+            {exportSettings.callouts.enabled ? 'Ativados' : 'Desativados'}
+          </button>
+        </div>
+
+        {exportSettings.callouts.enabled && (
+          <div className="space-y-2.5">
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  { id: 'amber', label: 'Amarelo Viral' },
+                  { id: 'dark', label: 'Azul Escuro' },
+                  { id: 'alert', label: 'Alerta' },
+                ] as { id: CalloutStylePreset; label: string }[]
+              ).map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => updateCallouts({ style: preset.id })}
+                  className={`py-1.5 px-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap text-white ${
+                    exportSettings.callouts.style === preset.id
+                      ? 'bg-blue-600 border-blue-400 font-semibold'
+                      : 'bg-[#091024] border-blue-900/70 hover:bg-[#162347]'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-200">Tamanho do Gancho</span>
+              <div className="flex gap-1 p-0.5 bg-[#091024] border border-blue-900/70 rounded-md w-36">
+                {(
+                  [
+                    { id: 'sm', label: 'P' },
+                    { id: 'md', label: 'M' },
+                    { id: 'lg', label: 'G' },
+                  ] as const
+                ).map((sz) => (
+                  <button
+                    key={sz.id}
+                    type="button"
+                    onClick={() => updateCallouts({ fontSize: sz.id })}
+                    className={`flex-1 py-1 text-[11px] rounded transition-colors text-white ${
+                      exportSettings.callouts.fontSize === sz.id
+                        ? 'bg-blue-600 font-semibold'
+                        : 'hover:bg-blue-900/50'
+                    }`}
+                  >
+                    {sz.label}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
         )}
       </div>

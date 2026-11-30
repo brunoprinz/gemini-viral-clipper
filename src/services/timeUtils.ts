@@ -1,4 +1,10 @@
-import { ClipSegment, ResolvedSubtitleCue, SubtitleCue } from '../types';
+import {
+  CalloutCue,
+  ClipSegment,
+  ResolvedCalloutCue,
+  ResolvedSubtitleCue,
+  SubtitleCue,
+} from '../types';
 
 /**
  * Converts a time string (HH:MM:SS, HH:MM:SS.mmm, MM:SS, MM:SS.mmm, or SS) to seconds.
@@ -138,3 +144,60 @@ export const generateSrtForClip = (clip: ClipSegment): string => {
     })
     .join('\n');
 };
+
+/**
+ * Resolves a clip's top-left viral callouts into absolute video timeline seconds.
+ */
+export const resolveClipCallouts = (
+  clip: ClipSegment
+): { cues: ResolvedCalloutCue[]; detectedMode: 'absolute' | 'relative' } => {
+  const rawCues = clip.callouts || [];
+  if (rawCues.length === 0) {
+    return { cues: [], detectedMode: 'absolute' };
+  }
+
+  const clipStart = parseTimeStringToSeconds(clip.start);
+  const clipEnd = parseTimeStringToSeconds(clip.end);
+  const clipDuration = Math.max(0.5, clipEnd - clipStart);
+
+  const parsed = rawCues
+    .map((cue: CalloutCue) => ({
+      startSec: parseTimeStringToSeconds(cue.start),
+      endSec: parseTimeStringToSeconds(cue.end),
+      text: (cue.text || '').trim(),
+      emoji: (cue.emoji || '').trim() || undefined,
+    }))
+    .filter((cue) => (cue.text.length > 0 || Boolean(cue.emoji)) && cue.endSec > cue.startSec);
+
+  if (parsed.length === 0) {
+    return { cues: [], detectedMode: 'absolute' };
+  }
+
+  let mode: 'absolute' | 'relative' = 'absolute';
+  const explicitMode = clip.subtitleTimingMode || 'auto';
+
+  if (explicitMode === 'relative') {
+    mode = 'relative';
+  } else if (explicitMode === 'absolute') {
+    mode = 'absolute';
+  } else {
+    const minStart = Math.min(...parsed.map((c) => c.startSec));
+    const maxEnd = Math.max(...parsed.map((c) => c.endSec));
+    if (clipStart >= 3 && minStart < clipStart - 2 && maxEnd <= clipDuration + 2.5) {
+      mode = 'relative';
+    }
+  }
+
+  const offset = mode === 'relative' ? clipStart : 0;
+  const cues = parsed
+    .map((c) => ({
+      startSec: c.startSec + offset,
+      endSec: c.endSec + offset,
+      text: c.text,
+      emoji: c.emoji,
+    }))
+    .sort((a, b) => a.startSec - b.startSec);
+
+  return { cues, detectedMode: mode };
+};
+
