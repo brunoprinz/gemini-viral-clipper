@@ -1,14 +1,11 @@
-import { ArrayBufferTarget, Muxer } from 'mp4-muxer';
+import * as Mp4Muxer from "mp4-muxer";
+import { ExportSettings, ResolvedSubtitleCue } from "../types";
 import {
-  AspectRatioMode,
-  DEFAULT_SUBTITLE_STYLE,
-  SubtitleCue,
-  SubtitleStyleConfig,
-  VerticalFramingMode,
-} from '../types';
-import { drawSubtitleOverlay, drawVideoFrameToCanvas } from './subtitleRenderer';
+  drawSubtitleOverlay,
+  getTargetDimensions,
+  renderVideoFrameToCanvas,
+} from "./subtitleRenderer";
 
-// Type declarations for WebCodecs AudioEncoder / AudioData where TS DOM lib lacks them
 declare class AudioEncoder {
   constructor(init: {
     output: (chunk: any, meta?: any) => void;
@@ -37,102 +34,79 @@ declare class AudioData {
   close(): void;
 }
 
-export interface ExportOptions {
+interface ExportOptions {
   sourceFile: File;
   startTime: number;
   endTime: number;
-  aspectRatio?: AspectRatioMode;
-  framingMode?: VerticalFramingMode;
-  cropX?: number;
-  cues?: SubtitleCue[];
-  subtitleStyle?: SubtitleStyleConfig;
+  exportSettings: ExportSettings;
+  subtitles: ResolvedSubtitleCue[];
   onProgress: (progress: number) => void;
 }
 
-const resolveVideoEncoderConfig = async (
-  targetWidth: number,
-  targetHeight: number,
-  fps: number,
-  bitrate: number
-): Promise<{ codec: string; width: number; height: number; bitrate: number }> => {
-  const codecsToTry = ['avc1.4d002a', 'avc1.420028', 'avc1.42001f'];
+const selectSupportedVideoCodec = async (
+  width: number,
+  height: number,
+  bitrate: number,
+  framerate: number
+): Promise<string> => {
+  // Higher resolutions (like 1080x1920) require H.264 Level 4.0 / 4.2 (avc1.*.2a),
+  // whereas 720x1280 works on Level 3.1+ (avc1.*.1f).
+  const candidates = [
+    "avc1.4d002a", // Main Profile Level 4.2
+    "avc1.42002a", // Baseline Profile Level 4.2
+    "avc1.64002a", // High Profile Level 4.2
+    "avc1.4d0028", // Main Profile Level 4.0
+    "avc1.42001f", // Baseline Profile Level 3.1
+  ];
 
-  if (typeof VideoEncoder !== 'undefined' && typeof VideoEncoder.isConfigSupported === 'function') {
-    for (const codec of codecsToTry) {
+  if (typeof VideoEncoder !== "undefined" && typeof VideoEncoder.isConfigSupported === "function") {
+    for (const codec of candidates) {
       try {
         const support = await VideoEncoder.isConfigSupported({
           codec,
-          width: targetWidth,
-          height: targetHeight,
+          width,
+          height,
           bitrate,
-          framerate: fps,
+          framerate,
         });
         if (support.supported) {
-          return { codec, width: targetWidth, height: targetHeight, bitrate };
+          return codec;
         }
       } catch {
-        // Try next codec profile
-      }
-    }
-
-    // Fallback to 720p vertical if 1080x1920 isn't supported by hardware encoder
-    if (targetWidth === 1080 && targetHeight === 1920) {
-      for (const codec of codecsToTry) {
-        try {
-          const support = await VideoEncoder.isConfigSupported({
-            codec,
-            width: 720,
-            height: 1280,
-            bitrate: 3_500_000,
-            framerate: fps,
-          });
-          if (support.supported) {
-            return { codec, width: 720, height: 1280, bitrate: 3_500_000 };
-          }
-        } catch {
-          // Try next
-        }
+        // Try next codec candidate
       }
     }
   }
 
-  return {
-    codec: targetWidth * targetHeight > 1280 * 720 ? 'avc1.420028' : 'avc1.42001f',
-    width: targetWidth,
-    height: targetHeight,
-    bitrate,
-  };
+  return width * height > 1280 * 720 ? "avc1.4d002a" : "avc1.42001f";
 };
 
 export const exportClip = async ({
   sourceFile,
   startTime,
   endTime,
-  aspectRatio = '9:16',
-  framingMode = 'crop',
-  cropX = 50,
-  cues = [],
-  subtitleStyle = DEFAULT_SUBTITLE_STYLE,
+  exportSettings,
+  subtitles,
   onProgress,
 }: ExportOptions): Promise<Blob> => {
-  if (typeof VideoEncoder === 'undefined') {
+  if (typeof VideoEncoder === "undefined" || typeof VideoFrame === "undefined") {
     throw new Error(
-      'Seu navegador não suporta WebCodecs (VideoEncoder). Use Chrome, Edge ou Brave atualizado, ou utilize a exportação via Google Colab.'
+      "Seu navegador não suporta WebCodecs (VideoEncoder). Use Chrome, Edge ou Opera atualizado."
     );
   }
 
   // 1. Setup Video Element for Frame Extraction
-  const tempVideo = document.createElement('video');
-  const videoObjectUrl = URL.createObjectURL(sourceFile);
-  tempVideo.src = videoObjectUrl;
+  const tempVideo = document.createElement("video");
+  const objectUrl = URL.createObjectURL(sourceFile);
+  tempVideo.src = objectUrl;
   tempVideo.muted = true;
   tempVideo.playsInline = true;
-  tempVideo.crossOrigin = 'anonymous';
-  tempVideo.preload = 'auto';
+  tempVideo.crossOrigin = "anonymous";
+  tempVideo.preload = "auto";
 
   await new Promise<void>((resolve, reject) => {
     tempVideo.onloadedmetadata = () => resolve();
-    tempVideo.onerror = () => reject(new Error('Falha ao carregar os metadados do vídeo.'));
+    tempVideo.onerror = () => reject(new Error("Falha ao carregar metadados do vídeo."));
   });
 
   const srcWidth = tempVideo.videoWidth;
@@ -140,180 +114,155 @@ export const exportClip = async ({
   const videoDuration = tempVideo.duration;
   const FPS = 30;
 
-  // Determine target export resolution
-  let desiredWidth: number;
-  let desiredHeight: number;
-  let desiredBitrate: number;
-
-  if (aspectRatio === '9:16') {
-    desiredWidth = 1080;
-    desiredHeight = 1920;
-    desiredBitrate = 5_000_000;
-  } else {
-    desiredWidth = srcWidth % 2 === 0 ? srcWidth : srcWidth - 1;
-    desiredHeight = srcHeight % 2 === 0 ? srcHeight : srcHeight - 1;
-    desiredBitrate = 3_500_000;
+  if (srcWidth === 0 || srcHeight === 0) {
+    URL.revokeObjectURL(objectUrl);
+    throw new Error("Dimensões de vídeo inválidas.");
   }
 
-  if (desiredWidth <= 0 || desiredHeight <= 0) {
-    throw new Error('Dimensões de vídeo inválidas.');
-  }
-
-  const clampedStart = Math.max(0, Math.min(startTime, Math.max(0, videoDuration - 0.5)));
-  const clampedEnd = Math.min(endTime, videoDuration);
-  const requestedDuration = clampedEnd - clampedStart;
-  if (requestedDuration <= 0) {
-    throw new Error('Duração de corte inválida (tempo final deve ser maior que o inicial).');
-  }
-
-  const encoderConfig = await resolveVideoEncoderConfig(
-    desiredWidth,
-    desiredHeight,
-    FPS,
-    desiredBitrate
+  const { width: displayWidth, height: displayHeight } = getTargetDimensions(
+    srcWidth,
+    srcHeight,
+    exportSettings
   );
-  const displayWidth = encoderConfig.width;
-  const displayHeight = encoderConfig.height;
+  const requestedDuration = Math.max(0.2, Math.min(endTime, videoDuration) - startTime);
 
-  // Add 15 frames (0.5s) of end padding so players never cut off the final phrase
+  if (requestedDuration <= 0) {
+    URL.revokeObjectURL(objectUrl);
+    throw new Error("Duração do corte inválida. Verifique os tempos de início e fim.");
+  }
+
+  // Add 15 frames (0.5s) padding at end so players don't clip the final spoken frame
   const paddingFrames = 15;
   const contentFrames = Math.ceil(requestedDuration * FPS);
   const totalFrames = contentFrames + paddingFrames;
 
-  const canvas = document.createElement('canvas');
+  const canvas = document.createElement("canvas");
   canvas.width = displayWidth;
   canvas.height = displayHeight;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) throw new Error('Falha ao criar contexto de renderização Canvas.');
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) {
+    URL.revokeObjectURL(objectUrl);
+    throw new Error("Falha ao inicializar contexto Canvas 2D.");
+  }
+
+  const bitrate = displayWidth * displayHeight > 1280 * 720 ? 4_500_000 : 2_600_000;
+  const selectedCodec = await selectSupportedVideoCodec(
+    displayWidth,
+    displayHeight,
+    bitrate,
+    FPS
+  );
 
   // 2. Muxer Setup
-  const muxer = new Muxer({
-    target: new ArrayBufferTarget(),
-    video: { codec: 'avc', width: displayWidth, height: displayHeight },
-    audio: { codec: 'aac', numberOfChannels: 2, sampleRate: 44100 },
-    fastStart: 'in-memory',
-    firstTimestampBehavior: 'offset',
+  const muxer = new Mp4Muxer.Muxer({
+    target: new Mp4Muxer.ArrayBufferTarget(),
+    video: { codec: "avc", width: displayWidth, height: displayHeight },
+    audio: { codec: "aac", numberOfChannels: 2, sampleRate: 44100 },
+    fastStart: "in-memory",
+    firstTimestampBehavior: "offset",
   });
 
+  let encoderError: Error | null = null;
   const videoEncoder = new VideoEncoder({
     output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
-    error: (e) => console.error('Video Encoder error:', e),
+    error: (e) => {
+      console.error("Video Encoder error:", e);
+      encoderError = e instanceof Error ? e : new Error("Erro no codificador de vídeo.");
+    },
   });
 
   videoEncoder.configure({
-    codec: encoderConfig.codec,
+    codec: selectedCodec,
     width: displayWidth,
     height: displayHeight,
-    bitrate: encoderConfig.bitrate,
+    bitrate,
     framerate: FPS,
-    latencyMode: 'quality',
+    latencyMode: "quality",
   });
 
-  // 3. Process Video Frames (with 9:16 framing + burned-in subtitles)
+  // 3. Process Video Frames
   let frameIndex = 0;
 
-  const extractFrame = async (absTime: number, relTime: number): Promise<VideoFrame> => {
-    const seekTime = Math.min(absTime, videoDuration);
+  const extractFrame = async (time: number): Promise<VideoFrame> => {
+    const seekTime = Math.min(time, videoDuration);
 
     return new Promise((resolve) => {
-      if (absTime > clampedEnd || absTime > videoDuration) {
-        // Padding zone: keep last rendered video frame, still render subtitle if active
+      if (time > endTime || time > videoDuration) {
         const timestamp = Math.round(frameIndex * (1e6 / FPS));
-        const frame = new VideoFrame(canvas, { timestamp });
-        resolve(frame);
+        resolve(new VideoFrame(canvas, { timestamp }));
         return;
       }
 
       const drawAndResolve = () => {
         try {
           if (tempVideo.readyState >= 2) {
-            drawVideoFrameToCanvas(
+            renderVideoFrameToCanvas(
               ctx,
               tempVideo,
               displayWidth,
               displayHeight,
-              aspectRatio,
-              framingMode,
-              cropX
+              exportSettings
+            );
+            drawSubtitleOverlay(
+              ctx,
+              displayWidth,
+              displayHeight,
+              time,
+              subtitles,
+              exportSettings.subtitles
             );
           } else if (frameIndex === 0) {
-            ctx.fillStyle = '#05070B';
+            ctx.fillStyle = "#000000";
             ctx.fillRect(0, 0, displayWidth, displayHeight);
           }
-
-          // Burn-in real-time synchronized subtitles
-          drawSubtitleOverlay(
-            ctx,
-            cues,
-            relTime,
-            displayWidth,
-            displayHeight,
-            subtitleStyle
-          );
-
           const timestamp = Math.round(frameIndex * (1e6 / FPS));
-          const frame = new VideoFrame(canvas, { timestamp });
-          resolve(frame);
+          resolve(new VideoFrame(canvas, { timestamp }));
         } catch (e) {
-          console.error('Frame capture failed', e);
+          console.error("Frame capture failed", e);
           const timestamp = Math.round(frameIndex * (1e6 / FPS));
-          ctx.fillStyle = '#05070B';
+          ctx.fillStyle = "#000000";
           ctx.fillRect(0, 0, displayWidth, displayHeight);
           resolve(new VideoFrame(canvas, { timestamp }));
         }
       };
 
       let isResolved = false;
-      const resolveSeek = () => {
+      const onSeeked = () => {
         if (isResolved) return;
         isResolved = true;
-        tempVideo.removeEventListener('seeked', onSeeked);
-      };
-
-      const onSeeked = () => {
-        resolveSeek();
+        tempVideo.removeEventListener("seeked", onSeeked);
         drawAndResolve();
       };
 
-      tempVideo.addEventListener('seeked', onSeeked, { once: true });
-
-      if ('requestVideoFrameCallback' in tempVideo) {
-        (tempVideo as HTMLVideoElement & {
-          requestVideoFrameCallback: (cb: () => void) => void;
-        }).requestVideoFrameCallback(() => {
-          resolveSeek();
-          drawAndResolve();
-        });
-      }
-
+      tempVideo.addEventListener("seeked", onSeeked, { once: true });
       tempVideo.currentTime = seekTime;
 
       setTimeout(() => {
         if (!isResolved) {
-          resolveSeek();
+          isResolved = true;
+          tempVideo.removeEventListener("seeked", onSeeked);
           drawAndResolve();
         }
-      }, 1000);
+      }, 900);
     });
   };
 
-  // Pre-seek
-  tempVideo.currentTime = clampedStart;
+  // Pre-seek initial frame
+  tempVideo.currentTime = startTime;
   await new Promise((r) => setTimeout(r, 350));
 
   for (let i = 0; i < totalFrames; i++) {
+    if (encoderError) throw encoderError;
     frameIndex = i;
-    const relTime = i / FPS;
-    const absTime = clampedStart + relTime;
+    const time = startTime + i / FPS;
 
     if (i % 5 === 0) await new Promise((r) => setTimeout(r, 0));
 
-    const progressPercent = Math.min(80, Math.round((i / contentFrames) * 80));
+    const progressPercent = Math.min(82, Math.round((i / contentFrames) * 82));
     onProgress(progressPercent);
 
-    const frame = await extractFrame(absTime, relTime);
+    const frame = await extractFrame(time);
     const keyFrame = i % 30 === 0 || i === totalFrames - 1;
-
     videoEncoder.encode(frame, { keyFrame });
     frame.close();
   }
@@ -326,12 +275,11 @@ export const exportClip = async ({
   // 4. Process Audio
   try {
     onProgress(85);
-
     const audioContext = new AudioContext();
     const fileBuffer = await sourceFile.arrayBuffer();
     const audioBuffer = await audioContext.decodeAudioData(fileBuffer);
-
     const targetSampleRate = 44100;
+
     const offlineCtx = new OfflineAudioContext(
       2,
       Math.ceil(totalExportDuration * targetSampleRate),
@@ -341,25 +289,24 @@ export const exportClip = async ({
     const source = offlineCtx.createBufferSource();
     source.buffer = audioBuffer;
     source.connect(offlineCtx.destination);
-    source.start(0, clampedStart, totalExportDuration);
+    source.start(0, startTime, totalExportDuration);
 
     const renderedBuffer = await offlineCtx.startRendering();
 
     const audioEncoder = new AudioEncoder({
       output: (chunk, meta) => muxer.addAudioChunk(chunk, meta),
-      error: (e) => console.error('Audio encoder error:', e),
+      error: (e) => console.error("Audio error:", e),
     });
 
     audioEncoder.configure({
-      codec: 'mp4a.40.2',
+      codec: "mp4a.40.2",
       numberOfChannels: 2,
       sampleRate: targetSampleRate,
       bitrate: 128_000,
     });
 
     const samples = renderedBuffer.length;
-    const chunkDuration = 0.5;
-    const chunkSamples = Math.floor(targetSampleRate * chunkDuration);
+    const chunkSamples = Math.floor(targetSampleRate * 0.5);
     const leftChannel = renderedBuffer.getChannelData(0);
     const rightChannel =
       renderedBuffer.numberOfChannels > 1
@@ -381,7 +328,7 @@ export const exportClip = async ({
       }
 
       const audioData = new AudioData({
-        format: 'f32',
+        format: "f32",
         sampleRate: targetSampleRate,
         numberOfFrames: remaining,
         numberOfChannels: 2,
@@ -397,7 +344,7 @@ export const exportClip = async ({
     audioEncoder.close();
     await audioContext.close();
   } catch (e) {
-    console.warn('Áudio não encontrado ou falhou ao decodificar:', e);
+    console.warn("Audio processing skipped or failed:", e);
   }
 
   onProgress(100);
@@ -405,9 +352,9 @@ export const exportClip = async ({
 
   muxer.finalize();
 
-  URL.revokeObjectURL(videoObjectUrl);
+  URL.revokeObjectURL(objectUrl);
   tempVideo.remove();
   canvas.remove();
 
-  return new Blob([muxer.target.buffer], { type: 'video/mp4' });
+  return new Blob([muxer.target.buffer], { type: "video/mp4" });
 };

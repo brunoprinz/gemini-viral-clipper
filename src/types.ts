@@ -1,38 +1,22 @@
-export type AspectRatioMode = '9:16' | '16:9';
-
-export type VerticalFramingMode = 'crop' | 'blur-fit';
-
-export type SubtitleStylePreset = 'viral-bold' | 'clean-box' | 'minimal';
-
-export type SubtitlePosition = 'bottom' | 'middle' | 'top';
-
 export interface SubtitleCue {
-  id: string;
-  start: number; // Seconds relative to clip start (0.00 ...)
-  end: number;   // Seconds relative to clip start
+  start: string; // Format "MM:SS", "MM:SS.mmm", or "HH:MM:SS.mmm"
+  end: string;
   text: string;
 }
 
-export interface SubtitleStyleConfig {
-  enabled: boolean;
-  preset: SubtitleStylePreset;
-  position: SubtitlePosition;
-  fontSize: 'sm' | 'md' | 'lg';
-  highlightColor: string;
-  uppercase: boolean;
+export interface ResolvedSubtitleCue {
+  startSec: number;
+  endSec: number;
+  text: string;
 }
 
 export interface ClipSegment {
-  id?: string;
   title: string;
   start: string; // Format "MM:SS" or "HH:MM:SS"
   end: string;   // Format "MM:SS" or "HH:MM:SS"
   description: string;
-  aspectRatio?: AspectRatioMode;
-  framingMode?: VerticalFramingMode;
-  cropX?: number; // 0 (left) to 100 (right), default 50 (center)
-  cues?: SubtitleCue[];
-  subtitleSource?: 'video' | 'youtube' | 'manual';
+  subtitles?: SubtitleCue[];
+  subtitleTimingMode?: 'auto' | 'absolute' | 'relative';
 }
 
 export interface ProcessingStatus {
@@ -49,11 +33,25 @@ export interface VideoMetadata {
   name: string;
 }
 
-export const DEFAULT_SUBTITLE_STYLE: SubtitleStyleConfig = {
-  enabled: true,
-  preset: 'viral-bold',
-  position: 'bottom',
-  fontSize: 'md',
-  highlightColor: '#FACC15',
-  uppercase: true,
-};
+export type AspectRatioMode = '9:16' | '16:9';
+export type VerticalCropMode = 'cover' | 'blur-fit' | 'letterbox';
+export type SubtitleStylePreset = 'viral' | 'boxed' | 'classic';
+export type SubtitlePosition = 'bottom' | 'lower-third' | 'center';
+export type SubtitleFontSize = 'sm' | 'md' | 'lg';
+export type ExportResolution = '720p' | '1080p';
+
+export interface SubtitleSettings {
+  enabled: boolean;
+  style: SubtitleStylePreset;
+  position: SubtitlePosition;
+  fontSize: SubtitleFontSize;
+  highlightWords: boolean;
+}
+
+export interface ExportSettings {
+  aspectRatio: AspectRatioMode;
+  resolution: ExportResolution;
+  cropMode: VerticalCropMode;
+  panX: number; // -1 (left) to 1 (right), 0 = center
+  subtitles: SubtitleSettings;
+}

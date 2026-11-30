@@ -1,6 +1,6 @@
 {
   "name": "Gemini Viral Clipper",
-  "description": "Estúdio de cortes virais com conversão para formato vertical 9:16, legendas automáticas sincronizadas via Gemini e exportação MP4 ou Google Colab.",
+  "description": "Local 9:16 vertical video clipper with Gemini-assisted real-time subtitle generation and WebCodecs MP4 export.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

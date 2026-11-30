@@ -1,150 +1,68 @@
-import React, { useMemo, useState } from 'react';
-import { GeminiIntegration } from './components/GeminiIntegration';
-import { ClipList } from './components/ClipList';
+import React, { useEffect, useState } from 'react';
 import {
-  AspectRatioMode,
-  ClipSegment,
-  DEFAULT_SUBTITLE_STYLE,
-  SubtitleStyleConfig,
-  VerticalFramingMode,
-  VideoMetadata,
-} from './types';
-import { generateSrtContent, parseTimeStringToSeconds } from './services/timeUtils';
-import {
-  extractJsonCandidates,
-  formatFlexibleClipTimestamp,
-  normalizeRawCues,
-} from './services/subtitleParser';
-import {
-  AlertTriangle,
-  Check,
-  Code2,
-  Copy,
-  Rocket,
   Upload,
   Video,
+  Code2,
+  AlertTriangle,
+  Plus,
+  Check,
+  Copy,
   X,
+  FileCode2,
+  BookOpen,
+  ExternalLink,
 } from 'lucide-react';
-
-const extractRawClipObjects = (parsed: unknown): Record<string, unknown>[] => {
-  if (Array.isArray(parsed)) {
-    return parsed.filter(
-      (item): item is Record<string, unknown> => Boolean(item && typeof item === 'object')
-    );
-  }
-  if (parsed && typeof parsed === 'object') {
-    const obj = parsed as Record<string, unknown>;
-    const arrayKeys = ['clips', 'cortes', 'segments', 'trechos', 'videos', 'data', 'results'];
-    for (const key of arrayKeys) {
-      if (Array.isArray(obj[key])) {
-        return (obj[key] as unknown[]).filter(
-          (item): item is Record<string, unknown> => Boolean(item && typeof item === 'object')
-        );
-      }
-    }
-    // Check any array property
-    for (const val of Object.values(obj)) {
-      if (Array.isArray(val) && val.length > 0 && typeof val[0] === 'object') {
-        return val.filter(
-          (item): item is Record<string, unknown> => Boolean(item && typeof item === 'object')
-        );
-      }
-    }
-    if ('start' in obj || 'inicio' in obj || 'startTime' in obj) {
-      return [obj];
-    }
-  }
-  return [];
-};
-
-const parseClipsArray = (rawText: string): ClipSegment[] => {
-  const candidates = extractJsonCandidates(rawText);
-  if (candidates.length === 0) {
-    throw new Error(
-      'Não foi possível encontrar um JSON válido no texto colado (verifique se o Gemini não cortou o final do JSON).'
-    );
-  }
-
-  for (const candidate of candidates) {
-    const rawItems = extractRawClipObjects(candidate);
-    if (rawItems.length === 0) continue;
-
-    // Detect if user accidentally pasted a pure subtitle-only array [{start, end, text}]
-    const looksLikeSubtitleOnly = rawItems.every(
-      (item) => 'text' in item && !('title' in item) && !('titulo' in item)
-    );
-    if (looksLikeSubtitleOnly) {
-      throw new Error(
-        'Esse JSON contém apenas legendas ("text"). Cole-o dentro de "Estúdio 9:16 & Legendas" de um corte específico.'
-      );
-    }
-
-    const mapped = rawItems
-      .filter(
-        (item) =>
-          'start' in item ||
-          'inicio' in item ||
-          'startTime' in item ||
-          'start_time' in item ||
-          'from' in item
-      )
-      .map((obj, idx) => {
-        const startRaw = obj.start ?? obj.inicio ?? obj.startTime ?? obj.start_time ?? obj.from;
-        const endRaw = obj.end ?? obj.fim ?? obj.endTime ?? obj.end_time ?? obj.to;
-
-        const startStr = formatFlexibleClipTimestamp(startRaw, '00:00');
-        const endStr = formatFlexibleClipTimestamp(endRaw, '00:30');
-        const startSec = parseTimeStringToSeconds(startStr);
-        const endSec = parseTimeStringToSeconds(endStr);
-        const duration = Math.max(1, endSec - startSec);
-
-        const rawCues =
-          obj.cues ?? obj.subtitles ?? obj.captions ?? obj.legendas ?? obj.transcript;
-        const cues = Array.isArray(rawCues)
-          ? normalizeRawCues(rawCues, startSec, duration)
-          : undefined;
-
-        return {
-          title: String(
-            obj.title ?? obj.titulo ?? obj.name ?? obj.nome ?? obj.headline ?? `Corte Viral ${idx + 1}`
-          ),
-          start: startStr,
-          end: endStr,
-          description: String(
-            obj.description ?? obj.descricao ?? obj.summary ?? obj.motivo ?? obj.reason ?? ''
-          ),
-          cues,
-          subtitleSource: cues && cues.length > 0 ? ('video' as const) : undefined,
-        };
-      });
-
-    if (mapped.length > 0) return mapped;
-  }
-
-  throw new Error(
-    'O JSON foi lido, mas não contém campos "start" e "end" de cortes válidos.'
-  );
-};
+import { GeminiIntegration } from './components/GeminiIntegration';
+import { ClipList } from './components/ClipList';
+import { StudioPreview } from './components/StudioPreview';
+import { ClipSegment, ExportSettings } from './types';
+import { formatSecondsToTime } from './services/timeUtils';
+import {
+  generateColabNotebookJson,
+  generateColabPythonScript,
+} from './services/colabGenerator';
+import { parseGeminiJson } from './services/jsonParser';
 
 export default function App() {
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
-  const [videoMeta, setVideoMeta] = useState<VideoMetadata | null>(null);
+  const [videoMeta, setVideoMeta] = useState<{
+    width: number;
+    height: number;
+    duration: number;
+  } | null>(null);
+
   const [jsonInput, setJsonInput] = useState('');
   const [clips, setClips] = useState<ClipSegment[]>([]);
+  const [selectedClipIndex, setSelectedClipIndex] = useState(0);
   const [parseError, setParseError] = useState<string | null>(null);
+  const [parseNotice, setParseNotice] = useState<string | null>(null);
 
-  // Global vertical 9:16 and subtitle settings
-  const [defaultAspectRatio, setDefaultAspectRatio] = useState<AspectRatioMode>('9:16');
-  const [defaultFramingMode, setDefaultFramingMode] = useState<VerticalFramingMode>('crop');
-  const [subtitleStyle, setSubtitleStyle] = useState<SubtitleStyleConfig>(DEFAULT_SUBTITLE_STYLE);
-
-  // Cloud Export (Google Colab) state
+  // Cloud Export (Colab Python Generator) state
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
-  const [isCopiedPayload, setIsCopiedPayload] = useState(false);
-  const [isCopiedStep1, setIsCopiedStep1] = useState(false);
-  const [isCopiedScript, setIsCopiedScript] = useState(false);
+  const [copiedScript, setCopiedScript] = useState(false);
   const [youtubeUrlInput, setYoutubeUrlInput] = useState('');
+
+  // Studio settings (synced between Live Preview and Python Colab Generator)
+  const [exportSettings, setExportSettings] = useState<ExportSettings>({
+    aspectRatio: '9:16',
+    resolution: '1080p',
+    cropMode: 'cover',
+    panX: 0,
+    subtitles: {
+      enabled: true,
+      style: 'viral',
+      position: 'lower-third',
+      fontSize: 'md',
+      highlightWords: true,
+    },
+  });
+
+  useEffect(() => {
+    return () => {
+      if (videoUrl) URL.revokeObjectURL(videoUrl);
+    };
+  }, [videoUrl]);
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
@@ -153,521 +71,613 @@ export default function App() {
       const nextUrl = URL.createObjectURL(file);
       setVideoFile(file);
       setVideoUrl(nextUrl);
-      setVideoMeta({
-        name: file.name,
-        duration: 0,
-        width: 0,
-        height: 0,
-      });
+      setVideoMeta(null);
     }
   };
 
-  const handleVideoLoadedMetadata = (e: React.SyntheticEvent<HTMLVideoElement>) => {
-    const vid = e.currentTarget;
-    if (videoFile) {
-      setVideoMeta({
-        name: videoFile.name,
-        duration: vid.duration,
-        width: vid.videoWidth,
-        height: vid.videoHeight,
-      });
+  const applyParsedJson = (rawText: string, explicitTrigger: boolean) => {
+    setParseError(null);
+    setParseNotice(null);
+
+    const clean = rawText.trim();
+    if (!clean) {
+      if (explicitTrigger)
+        setParseError('Cole o JSON retornado pelo Gemini antes de processar.');
+      return;
+    }
+
+    try {
+      const rawParsed = parseGeminiJson(clean) as any;
+      const parsed = Array.isArray(rawParsed)
+        ? rawParsed
+        : Array.isArray(rawParsed?.clips)
+        ? rawParsed.clips
+        : Array.isArray(rawParsed?.cuts)
+        ? rawParsed.cuts
+        : Array.isArray(rawParsed?.subtitles)
+        ? rawParsed.subtitles
+        : null;
+
+      if (!Array.isArray(parsed) || parsed.length === 0) {
+        if (explicitTrigger) setParseError('O JSON deve ser uma lista não vazia.');
+        return;
+      }
+
+      const first = parsed[0];
+
+      // Case 1: Full clips array (with optional subtitles)
+      if (
+        typeof first === 'object' &&
+        'start' in first &&
+        'end' in first &&
+        !('text' in first)
+      ) {
+        const normalized: ClipSegment[] = parsed.map((item: any, idx: number) => ({
+          title: String(item.title || `Corte ${idx + 1}`),
+          start: String(item.start),
+          end: String(item.end),
+          description: String(item.description || ''),
+          subtitles: Array.isArray(item.subtitles)
+            ? item.subtitles.map((s: any) => ({
+                start: String(s.start ?? ''),
+                end: String(s.end ?? ''),
+                text: String(s.text ?? ''),
+              }))
+            : [],
+        }));
+        setClips(normalized);
+        setSelectedClipIndex(0);
+        const totalSubs = normalized.reduce(
+          (acc, c) => acc + (c.subtitles?.length || 0),
+          0
+        );
+        setParseNotice(
+          `${normalized.length} corte(s) carregado(s) (${totalSubs} legendas sincronizadas).`
+        );
+        return;
+      }
+
+      // Case 2: Subtitles-only per clip response [{ clipIndex, subtitles: [...] }]
+      if (
+        typeof first === 'object' &&
+        'subtitles' in first &&
+        Array.isArray(first.subtitles)
+      ) {
+        if (clips.length === 0) {
+          if (explicitTrigger) {
+            setParseError('Carregue os cortes primeiro antes de importar apenas legendas.');
+          }
+          return;
+        }
+        const updated = [...clips];
+        parsed.forEach((entry: any, i: number) => {
+          const targetIdx =
+            typeof entry.clipIndex === 'number' && updated[entry.clipIndex]
+              ? entry.clipIndex
+              : updated[i]
+              ? i
+              : -1;
+          if (targetIdx >= 0 && Array.isArray(entry.subtitles)) {
+            updated[targetIdx] = {
+              ...updated[targetIdx],
+              subtitles: entry.subtitles.map((s: any) => ({
+                start: String(s.start ?? ''),
+                end: String(s.end ?? ''),
+                text: String(s.text ?? ''),
+              })),
+            };
+          }
+        });
+        setClips(updated);
+        setParseNotice('Legendas aplicadas aos cortes existentes com sucesso.');
+        return;
+      }
+
+      // Case 3: Flat subtitle cue array [{ start, end, text }] -> apply to selected clip
+      if (
+        typeof first === 'object' &&
+        'text' in first &&
+        'start' in first &&
+        'end' in first
+      ) {
+        if (clips.length === 0) {
+          const lastCue = parsed[parsed.length - 1];
+          setClips([
+            {
+              title: 'Corte com Legendas',
+              start: String(first.start),
+              end: String(lastCue.end),
+              description: 'Corte gerado automaticamente a partir do JSON de legendas.',
+              subtitles: parsed,
+            },
+          ]);
+          setSelectedClipIndex(0);
+          setParseNotice(`Corte criado com ${parsed.length} legendas.`);
+        } else {
+          const updated = [...clips];
+          const targetIdx = updated[selectedClipIndex] ? selectedClipIndex : 0;
+          const target = updated[targetIdx];
+          updated[targetIdx] = {
+            ...target,
+            subtitles: parsed,
+          };
+          setClips(updated);
+          setParseNotice(
+            `${parsed.length} legendas aplicadas ao corte "${target.title}".`
+          );
+        }
+        return;
+      }
+
+      if (explicitTrigger) {
+        setParseError(
+          'Formato JSON não reconhecido. Use [{ title, start, end, subtitles }] ou [{ start, end, text }].'
+        );
+      }
+    } catch {
+      if (explicitTrigger || clean.endsWith(']') || clean.endsWith('}')) {
+        setParseError(
+          'Não foi possível interpretar o JSON. Verifique se ele foi colado por completo (início "[" até o "]" final).'
+        );
+      }
     }
   };
 
   const handleJsonPaste = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const val = e.target.value;
     setJsonInput(val);
-    setParseError(null);
+    applyParsedJson(val, false);
+  };
 
-    if (!val.trim()) {
-      setClips([]);
-      return;
-    }
+  const handleAddManualClip = () => {
+    const maxSec = videoMeta?.duration || 30;
+    const startSec = 0;
+    const endSec = Math.min(maxSec, 15);
+    const nextClip: ClipSegment = {
+      title: `Corte Manual ${clips.length + 1}`,
+      start: formatSecondsToTime(startSec),
+      end: formatSecondsToTime(endSec),
+      description: 'Corte criado manualmente para exportação 9:16 no Google Colab.',
+      subtitles: [
+        {
+          start: '00:00.5',
+          end: '00:03.2',
+          text: 'Exemplo de legenda em tempo real',
+        },
+        {
+          start: '00:03.3',
+          end: '00:06.5',
+          text: 'Edite ou cole o JSON do Gemini',
+        },
+      ],
+    };
+    const next = [...clips, nextClip];
+    setClips(next);
+    setSelectedClipIndex(next.length - 1);
+  };
 
-    try {
-      const parsed = parseClipsArray(val);
-      if (parsed.length > 0) {
-        setClips(parsed);
+  const handleUpdateClip = (index: number, updated: ClipSegment) => {
+    setClips((prev) => prev.map((c, i) => (i === index ? updated : c)));
+  };
+
+  const handleDeleteClip = (index: number) => {
+    setClips((prev) => {
+      const next = prev.filter((_, i) => i !== index);
+      if (selectedClipIndex >= next.length) {
+        setSelectedClipIndex(Math.max(0, next.length - 1));
       }
-    } catch {
-      // Allow user to finish typing/pasting
-    }
+      return next;
+    });
   };
 
-  const manualParse = () => {
-    try {
-      const parsed = parseClipsArray(jsonInput);
-      setClips(parsed);
-      setParseError(null);
-    } catch (err) {
-      setParseError(
-        err instanceof Error
-          ? err.message
-          : 'Formato JSON inválido. Verifique se corresponde ao exemplo gerado pelo Gemini.'
-      );
-    }
+  const downloadTextFile = (content: string, filename: string, mime: string) => {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
   };
 
-  const handleUpdateClip = (index: number, updated: Partial<ClipSegment>) => {
-    setClips((prev) =>
-      prev.map((clip, idx) => (idx === index ? { ...clip, ...updated } : clip))
+  const generatedPythonScript = generateColabPythonScript({
+    clips,
+    youtubeUrl: youtubeUrlInput,
+    exportSettings,
+  });
+
+  const handleDownloadAllPython = () => {
+    downloadTextFile(
+      generatedPythonScript,
+      'processar_cortes_colab.py',
+      'text/x-python;charset=utf-8'
     );
   };
 
-  const handleUpdateSubtitleStyle = (updated: Partial<SubtitleStyleConfig>) => {
-    setSubtitleStyle((prev) => ({ ...prev, ...updated }));
+  const handleDownloadAllNotebook = () => {
+    const ipynb = generateColabNotebookJson({
+      clips,
+      youtubeUrl: youtubeUrlInput,
+      exportSettings,
+    });
+    downloadTextFile(
+      ipynb,
+      'Gemini_Viral_Clipper_9x16.ipynb',
+      'application/x-ipynb+json;charset=utf-8'
+    );
   };
 
-  // Structured Colab Payload including 9:16 vertical config & SRT subtitles
-  const colabPayload = useMemo(
-    () => ({
-      videoUrl: youtubeUrlInput.trim() || 'https://www.youtube.com/watch?v=ciQOEETOSqc',
-      burnSubtitles: subtitleStyle.enabled,
-      cuts: clips.map((clip, index) => ({
-        id: index + 1,
-        title: clip.title,
-        start: clip.start,
-        end: clip.end,
-        aspectRatio: clip.aspectRatio || defaultAspectRatio,
-        framingMode: clip.framingMode || defaultFramingMode,
-        cropX: clip.cropX ?? 50,
-        srt: clip.cues && clip.cues.length > 0 ? generateSrtContent(clip.cues) : '',
-      })),
-    }),
-    [youtubeUrlInput, clips, defaultAspectRatio, defaultFramingMode, subtitleStyle.enabled]
-  );
-
-  const colabPythonScript = useMemo(() => {
-    const serializedPayload = JSON.stringify(colabPayload, null, 2)
-      .replace(/\\/g, '\\\\')
-      .replace(/"""/g, '\\"\\"\\"');
-
-    return `import json
-import os
-import re
-import subprocess
-import sys
-import yt_dlp
-
-# ==========================================
-# PAYLOAD GERADO AUTOMATICAMENTE (9:16 + LEGENDAS SRT)
-# ==========================================
-dados_payload = """${serializedPayload}"""
-# ==========================================
-
-config = json.loads(dados_payload)
-url_video = config["videoUrl"]
-burn_subtitles = config.get("burnSubtitles", True)
-output_original = "/content/video_completo.mp4"
-
-def para_segundos(tempo_str):
-    partes = list(map(float, tempo_str.strip().split(':')))
-    if len(partes) == 3:
-        return partes[0] * 3600 + partes[1] * 60 + partes[2]
-    if len(partes) == 2:
-        return partes[0] * 60 + partes[1]
-    return partes[0]
-
-if not os.path.exists(output_original):
-    print("Baixando vídeo mestre via yt-dlp...")
-    opcoes = {
-        'format': 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]',
-        'outtmpl': output_original,
-        'merge_output_format': 'mp4',
-        'quiet': False,
-        'no_warnings': True
-    }
-    try:
-        with yt_dlp.YoutubeDL(opcoes) as ydl:
-            ydl.download([url_video])
-        print("Download concluído!")
-    except Exception as e:
-        print(f"Erro no download: {str(e)}")
-        sys.exit(1)
-else:
-    print("Usando vídeo mestre já existente em /content/")
-
-os.makedirs("/content/legendas", exist_ok=True)
-print("\\n--- Processando cortes verticais 9:16 e legendas ---")
-for corte in config["cuts"]:
-    start_sec = para_segundos(corte["start"])
-    end_sec = para_segundos(corte["end"])
-    duration = max(0.5, end_sec - start_sec)
-    titulo_limpo = re.sub(r'[^A-Za-z0-9À-ÖØ-öø-ÿ_-]+', '_', corte["title"]).strip('_') or f"corte_{corte['id']}"
-    aspect_ratio = corte.get("aspectRatio", "9:16")
-    framing = corte.get("framingMode", "crop")
-    crop_x = corte.get("cropX", 50) / 100.0
-    srt_text = corte.get("srt", "")
-
-    nome_arquivo = f"/content/Corte_{corte['id']}_{titulo_limpo}_{aspect_ratio.replace(':', 'x')}.mp4"
-    srt_path = f"/content/legendas/Corte_{corte['id']}_{titulo_limpo}.srt"
-
-    filters = []
-    if aspect_ratio == "9:16":
-        if framing == "blur-fit":
-            filters.append(
-                "split[bg][fg];"
-                "[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:5,eq=brightness=-0.12[b];"
-                "[fg]scale=1080:-2[f];"
-                "[b][f]overlay=(W-w)/2:(H-h)/2"
-            )
-        else:
-            filters.append(
-                f"crop='min(iw,ih*9/16)':ih:'(iw-min(iw,ih*9/16))*{crop_x:.2f}':0,scale=1080:1920"
-            )
-
-    if burn_subtitles and srt_text.strip():
-        with open(srt_path, "w", encoding="utf-8") as f:
-            f.write(srt_text)
-        style = "FontName=DejaVu Sans,FontSize=17,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BackColour=&H80000000,Outline=2,Shadow=1,Alignment=2,MarginV=68"
-        filters.append(f"subtitles='{srt_path}':force_style='{style}'")
-
-    cmd = [
-        "ffmpeg", "-y",
-        "-ss", str(start_sec),
-        "-t", str(duration),
-        "-i", output_original,
-    ]
-    if filters:
-        vf = ",".join(filters)
-        if "[bg][fg]" in vf:
-            if burn_subtitles and srt_text.strip():
-                cmd += ["-filter_complex", f"{filters[0]}[vtmp];[vtmp]{filters[1]}[vout]", "-map", "[vout]", "-map", "0:a?"]
-            else:
-                cmd += ["-filter_complex", f"{filters[0]}[vout]", "-map", "[vout]", "-map", "0:a?"]
-        else:
-            cmd += ["-vf", vf]
-
-    cmd += ["-c:v", "libx264", "-preset", "fast", "-crf", "20", "-c:a", "aac", "-b:a", "128k", nome_arquivo]
-    print(f"Renderizando: {nome_arquivo}...")
-    subprocess.run(cmd, check=True)
-
-print("\\nSucesso! Atualize a pasta lateral do Colab para baixar os cortes.")`;
-  }, [colabPayload]);
-
-  const handleCopyPayload = async () => {
-    await navigator.clipboard.writeText(JSON.stringify(colabPayload, null, 2));
-    setIsCopiedPayload(true);
-    setTimeout(() => setIsCopiedPayload(false), 2000);
+  const handleCopyPythonScript = async () => {
+    await navigator.clipboard.writeText(generatedPythonScript);
+    setCopiedScript(true);
+    setTimeout(() => setCopiedScript(false), 2000);
   };
+
+  const selectedClip = clips[selectedClipIndex] || null;
 
   return (
-    <div className="min-h-screen bg-[#0B0F17] text-slate-100 pb-20">
-      {/* 3-Zone Top Bar Contract */}
-      <header className="border-b border-[#232C3B] bg-[#0B0F17]/90 backdrop-blur-md sticky top-0 z-40">
-        <div className="max-w-6xl mx-auto px-6 py-4 flex items-center justify-between gap-8">
+    <div className="min-h-screen bg-[#0A1124] text-white pb-20">
+      {/* Top Bar Contract: 3 zones */}
+      <header className="border-b border-blue-900/60 bg-[#0A1124]/95 backdrop-blur-md sticky top-0 z-40">
+        <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
           <a
-            href="#envio"
-            className="text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0"
+            href="#upload-video"
+            className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0"
           >
             Gemini Viral Clipper
           </a>
 
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-400">
+          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-200">
             <a
-              href="#envio"
+              href="#upload-video"
               className="hover:text-white transition-colors whitespace-nowrap shrink-0"
             >
               Vídeo
             </a>
             <a
-              href="#analise-ia"
+              href="#prompt-gemini"
               className="hover:text-white transition-colors whitespace-nowrap shrink-0"
             >
               Prompt Gemini
             </a>
             <a
-              href="#json"
+              href="#colar-json"
               className="hover:text-white transition-colors whitespace-nowrap shrink-0"
             >
               Colar JSON
             </a>
             <a
-              href="#cortes"
+              href="#estudio-vertical"
               className="hover:text-white transition-colors whitespace-nowrap shrink-0"
             >
-              Cortes 9:16
+              Estúdio Colab 9:16
             </a>
           </nav>
 
-          <div className="shrink-0">
-            {clips.length > 0 ? (
-              <button
-                type="button"
-                onClick={() => setIsExportModalOpen(true)}
-                className="px-4 py-2 text-xs font-semibold text-slate-950 bg-cyan-500 hover:bg-cyan-400 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                Exportar no Colab
-              </button>
-            ) : (
-              <a
-                href="#envio"
-                className="inline-block px-4 py-2 text-xs font-semibold text-slate-950 bg-cyan-500 hover:bg-cyan-400 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                Enviar Vídeo
-              </a>
-            )}
+          <div className="flex items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsExportModalOpen(true)}
+              disabled={clips.length === 0}
+              className="px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5"
+            >
+              <FileCode2 size={14} />
+              Gerar Python Colab
+            </button>
           </div>
         </div>
       </header>
 
-      <main className="max-w-6xl mx-auto px-6 py-8 space-y-6">
-        {/* Step 01: Upload & YouTube URL */}
+      <main className="max-w-7xl mx-auto px-6 py-8 space-y-8">
+        {/* Step 01: Upload */}
         <section
-          id="envio"
-          className="bg-[#131924] rounded-xl p-6 border border-[#232C3B]"
+          id="upload-video"
+          className="bg-[#0F1933] rounded-xl p-6 border border-blue-900/60"
         >
-          <div className="mb-4">
-            <h1 className="text-lg font-semibold text-white">
-              01. Vídeo Fonte e Link do YouTube
-            </h1>
-            <p className="text-sm text-slate-400 mt-1">
-              Envie o vídeo local para cortar em 9:16 no navegador. Tudo funciona sem depender de chave de API paga.
-            </p>
-          </div>
-
-          <div className="relative border border-dashed border-[#334155] rounded-xl p-7 text-center hover:border-cyan-500 transition-colors bg-[#0B0F17]">
-            <input
-              type="file"
-              accept="video/*"
-              onChange={handleFileUpload}
-              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-            />
-            {videoFile ? (
-              <div className="flex flex-col items-center gap-1.5">
-                <Video className="w-9 h-9 text-cyan-400" />
-                <p className="font-semibold text-white text-sm">{videoFile.name}</p>
-                <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-slate-400 font-mono tabular-nums">
-                  <span>{(videoFile.size / 1024 / 1024).toFixed(2)} MB</span>
-                  {videoMeta && videoMeta.width > 0 && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span>
-                        {videoMeta.width}×{videoMeta.height}
-                      </span>
-                    </>
-                  )}
-                  {videoMeta && videoMeta.duration > 0 && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span>{Math.round(videoMeta.duration)}s</span>
-                    </>
-                  )}
-                </div>
-              </div>
-            ) : (
-              <div className="flex flex-col items-center gap-2 text-slate-400">
-                <Upload className="w-9 h-9 text-slate-500" />
-                <p className="font-medium text-slate-200 text-sm">
-                  Clique ou arraste o vídeo aqui
-                </p>
-                <p className="text-xs text-slate-500">Suporta MP4, MOV, WEBM</p>
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
+            <h2 className="text-lg font-semibold text-white">
+              01. Vídeo de Origem (Prévia Local ou Link do YouTube)
+            </h2>
+            {videoMeta && (
+              <div className="text-xs font-mono tabular-nums text-slate-200 flex items-center gap-2">
+                <span>
+                  {videoMeta.width}×{videoMeta.height}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{formatSecondsToTime(videoMeta.duration)}</span>
               </div>
             )}
           </div>
 
-          {videoUrl && (
-            <div className="mt-4 rounded-xl overflow-hidden bg-black aspect-video max-h-64 mx-auto border border-[#232C3B]">
-              <video
-                src={videoUrl}
-                controls
-                onLoadedMetadata={handleVideoLoadedMetadata}
-                className="w-full h-full object-contain"
-              />
-            </div>
-          )}
+          <div className="grid gap-6 lg:grid-cols-12 items-start">
+            <div className={videoUrl ? 'lg:col-span-7 space-y-4' : 'lg:col-span-12 space-y-4'}>
+              <div className="relative border-2 border-dashed border-blue-800 rounded-xl p-8 text-center hover:border-blue-400 transition-colors bg-[#091024]">
+                <input
+                  type="file"
+                  accept="video/*"
+                  onChange={handleFileUpload}
+                  className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                />
+                {videoFile ? (
+                  <div className="flex flex-col items-center gap-2">
+                    <Video className="w-10 h-10 text-blue-300" />
+                    <p className="font-medium text-white text-base">
+                      {videoFile.name}
+                    </p>
+                    <p className="text-xs font-mono tabular-nums text-slate-200">
+                      {(videoFile.size / 1024 / 1024).toFixed(2)} MB · Carregado para prévia 9:16
+                    </p>
+                  </div>
+                ) : (
+                  <div className="flex flex-col items-center gap-2 text-white">
+                    <Upload className="w-10 h-10 mb-1 text-blue-300" />
+                    <p className="font-medium text-white">
+                      Clique ou arraste o vídeo para pré-visualizar os cortes 9:16
+                    </p>
+                    <p className="text-xs text-slate-200">
+                      Opcional quando usar link do YouTube — a exportação final rápida roda via Python no Google Colab
+                    </p>
+                  </div>
+                )}
+              </div>
 
-          {/* YouTube Link */}
-          <div className="mt-5 pt-4 border-t border-[#232C3B]">
-            <label className="block text-xs font-medium text-slate-300 mb-2">
-              Link do Vídeo no YouTube (opcional — usado no prompt do Gemini, para puxar legendas nativas ou processar no Google Colab)
-            </label>
-            <input
-              type="text"
-              value={youtubeUrlInput}
-              onChange={(e) => setYoutubeUrlInput(e.target.value)}
-              placeholder="https://www.youtube.com/watch?v=..."
-              className="w-full bg-[#0B0F17] border border-[#232C3B] rounded-lg px-3.5 py-2.5 text-sm text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500 font-mono"
-            />
+              <div>
+                <label className="block text-xs font-medium text-white mb-1.5">
+                  Link do YouTube (Recomendado — o script Python baixa direto no Google Colab)
+                </label>
+                <input
+                  type="text"
+                  value={youtubeUrlInput}
+                  onChange={(e) => setYoutubeUrlInput(e.target.value)}
+                  placeholder="https://www.youtube.com/watch?v=..."
+                  className="w-full bg-[#091024] border border-blue-800 rounded-lg px-3.5 py-2.5 text-sm text-white placeholder:text-slate-300 focus:border-blue-400 outline-none font-mono"
+                />
+              </div>
+            </div>
+
+            {videoUrl && (
+              <div className="lg:col-span-5 rounded-xl overflow-hidden bg-black aspect-video border border-blue-900/60">
+                <video
+                  src={videoUrl}
+                  controls
+                  onLoadedMetadata={(e) => {
+                    const v = e.currentTarget;
+                    setVideoMeta({
+                      width: v.videoWidth,
+                      height: v.videoHeight,
+                      duration: v.duration,
+                    });
+                  }}
+                  className="w-full h-full object-contain"
+                />
+              </div>
+            )}
           </div>
         </section>
 
-        {/* Step 02: Zero-API Prompt + Link to Gemini Chat */}
-        <GeminiIntegration youtubeUrl={youtubeUrlInput} />
+        {/* Step 02: Gemini Prompt Generator (No API dependency) */}
+        <GeminiIntegration clips={clips} youtubeUrl={youtubeUrlInput} />
 
-        {/* Step 03: Paste Gemini JSON (with optional cues embedded!) */}
+        {/* Step 03: Paste JSON Response */}
         <section
-          id="json"
-          className="bg-[#131924] rounded-xl p-6 border border-[#232C3B]"
+          id="colar-json"
+          className="bg-[#0F1933] rounded-xl p-6 border border-blue-900/60"
         >
-          <div className="flex items-center justify-between mb-3">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
             <div>
               <h2 className="text-lg font-semibold text-white">
-                03. Colar JSON Gerado pelo Gemini
+                03. Colar JSON do Gemini
               </h2>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Aceita o JSON com cortes e também já importa automaticamente o campo <span className="font-mono text-cyan-400">cues</span> (legendas em tempo real) se vier no JSON.
+              <p className="text-sm text-slate-200 mt-0.5">
+                Aceita o JSON completo com cortes e legendas ou apenas o JSON de legendas para aplicar nos cortes atuais.
               </p>
             </div>
-            <Code2 className="text-slate-500 shrink-0" size={18} />
+
+            <button
+              type="button"
+              onClick={handleAddManualClip}
+              className="px-3.5 py-2 text-xs font-semibold bg-[#162347] hover:bg-blue-800 border border-blue-800 text-white rounded-lg transition-colors flex items-center gap-1.5 self-start whitespace-nowrap"
+            >
+              <Plus size={14} />
+              Criar Corte Manual
+            </button>
           </div>
 
-          <textarea
-            value={jsonInput}
-            onChange={handleJsonPaste}
-            placeholder='Cole aqui o array JSON retornado pelo Gemini Chat. Exemplo: [{"title": "Gancho Forte", "start": "00:10", "end": "00:42", "description": "...", "cues": [{"start": 0.0, "end": 1.8, "text": "..."}]}]'
-            className="w-full h-36 bg-[#0B0F17] border border-[#232C3B] rounded-lg p-4 font-mono text-xs text-slate-300 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500 resize-y"
-          />
+          <div className="relative">
+            <textarea
+              value={jsonInput}
+              onChange={handleJsonPaste}
+              placeholder='Cole aqui o JSON gerado pelo Gemini. Ex: [{"title": "Gancho Viral", "start": "00:10", "end": "00:42", "description": "...", "subtitles": [{"start": "00:10.0", "end": "00:12.4", "text": "Primeira frase falada"}]}]'
+              className="w-full h-36 bg-[#091024] border border-blue-800 rounded-lg p-4 pr-10 font-mono text-xs text-white placeholder:text-slate-300 focus:border-blue-400 outline-none resize-y leading-relaxed"
+            />
+            <div className="absolute top-3 right-3 text-slate-300 pointer-events-none">
+              <Code2 size={18} />
+            </div>
+          </div>
 
           {parseError && (
-            <div className="mt-2 text-rose-400 text-xs flex items-center gap-2">
-              <AlertTriangle size={14} />
-              <span>{parseError}</span>
+            <div className="mt-3 text-red-300 text-xs flex items-center gap-2">
+              <AlertTriangle size={15} />
+              {parseError}
             </div>
           )}
 
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+          {parseNotice && (
+            <div className="mt-3 text-emerald-300 text-xs flex items-center gap-2">
+              <Check size={15} />
+              {parseNotice}
+            </div>
+          )}
+
+          <div className="mt-3 flex items-center gap-4">
             <button
               type="button"
-              onClick={manualParse}
-              className="text-xs font-medium text-cyan-400 hover:text-cyan-300 underline"
+              onClick={() => applyParsedJson(jsonInput, true)}
+              className="px-4 py-2 text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white rounded-lg transition-colors"
             >
-              Validar e Carregar JSON
+              Processar JSON Localmente
             </button>
-
-            {clips.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setIsExportModalOpen(true)}
-                className="flex items-center gap-2 px-4 py-2 rounded-lg bg-[#1C2434] hover:bg-slate-800 border border-[#232C3B] text-slate-200 text-xs font-medium transition-colors whitespace-nowrap"
-              >
-                <Rocket size={14} className="text-cyan-400" />
-                Gerar Script Colab (9:16 + Legendas)
-              </button>
-            )}
           </div>
         </section>
 
-        {/* Step 04: Clip List with 9:16 Studio & Real-time Subtitles */}
-        <ClipList
-          clips={clips}
-          videoFile={videoFile}
-          youtubeUrl={youtubeUrlInput}
-          defaultAspectRatio={defaultAspectRatio}
-          defaultFramingMode={defaultFramingMode}
-          subtitleStyle={subtitleStyle}
-          onUpdateClip={handleUpdateClip}
-          onUpdateDefaultAspectRatio={setDefaultAspectRatio}
-          onUpdateDefaultFramingMode={setDefaultFramingMode}
-          onUpdateSubtitleStyle={handleUpdateSubtitleStyle}
-        />
-      </main>
-
-      {/* Google Colab Export Modal */}
-      {isExportModalOpen && (
-        <div className="fixed inset-0 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4 z-50 overflow-y-auto">
-          <div className="bg-[#131924] border border-[#232C3B] rounded-2xl p-6 max-w-3xl w-full shadow-2xl space-y-5 my-8">
-            <div className="flex justify-between items-center border-b border-[#232C3B] pb-3">
-              <div className="flex items-center gap-2.5 text-cyan-400">
-                <Code2 size={20} />
-                <h3 className="text-base font-semibold text-white">
-                  Central de Exportação em Nuvem (Google Colab 9:16 + Legendas)
-                </h3>
+        {/* Step 04: 2-Column 9:16 Studio & Python Colab Export */}
+        {clips.length > 0 && (
+          <section id="estudio-vertical" className="space-y-5">
+            <div className="bg-[#0F1933] border border-blue-900/60 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+              <div>
+                <h2 className="text-xl font-bold text-white">
+                  04. Estúdio 9:16 & Gerador Python para Google Colab ({clips.length})
+                </h2>
+                <p className="text-sm text-slate-200 mt-1">
+                  Ajuste o enquadramento e as legendas na prévia e gere os arquivos Python (.py ou .ipynb) para renderizar todos os vídeos em alta velocidade no Colab.
+                </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setIsExportModalOpen(false)}
-                className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800"
-              >
-                <X size={18} />
-              </button>
-            </div>
 
-            <p className="text-xs text-slate-400 leading-relaxed">
-              O script Python abaixo usa FFmpeg no Google Colab para baixar o vídeo do YouTube, recortar os trechos, converter para 9:16 (Crop ou Fundo Desfocado) e queimar automaticamente as legendas .SRT.
-            </p>
-
-            <div className="space-y-2">
-              <div className="flex justify-between items-center">
-                <span className="text-xs font-semibold text-slate-300">
-                  Passo 1: Instalar yt-dlp no Colab
-                </span>
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                 <button
                   type="button"
-                  onClick={() => {
-                    navigator.clipboard.writeText('!pip install yt-dlp');
-                    setIsCopiedStep1(true);
-                    setTimeout(() => setIsCopiedStep1(false), 2000);
-                  }}
-                  className="text-xs bg-[#1C2434] hover:bg-slate-800 text-cyan-400 px-2.5 py-1 rounded border border-[#232C3B] transition-colors flex items-center gap-1"
+                  onClick={handleDownloadAllPython}
+                  className="px-4 py-2.5 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-500 text-white transition-colors flex items-center gap-2 whitespace-nowrap"
                 >
-                  {isCopiedStep1 ? <Check size={12} /> : <Copy size={12} />}
-                  {isCopiedStep1 ? 'Copiado' : 'Copiar Comando'}
+                  <FileCode2 size={15} />
+                  Baixar Python (.py) — Todos
                 </button>
-              </div>
-              <pre className="bg-[#0B0F17] p-3 rounded-lg text-xs text-slate-300 font-mono border border-[#232C3B] overflow-x-auto">
-                {'!pip install yt-dlp'}
-              </pre>
-            </div>
-
-            <div className="space-y-2">
-              <div className="flex justify-between items-center">
-                <span className="text-xs font-semibold text-slate-300">
-                  Passo 2: Script Python Completo (9:16 + Queima de Legendas SRT)
-                </span>
                 <button
                   type="button"
-                  onClick={() => {
-                    navigator.clipboard.writeText(colabPythonScript);
-                    setIsCopiedScript(true);
-                    setTimeout(() => setIsCopiedScript(false), 2000);
-                  }}
-                  className="text-xs bg-[#1C2434] hover:bg-slate-800 text-cyan-400 px-2.5 py-1 rounded border border-[#232C3B] transition-colors flex items-center gap-1"
+                  onClick={handleDownloadAllNotebook}
+                  className="px-4 py-2.5 text-xs font-semibold rounded-lg bg-[#162347] hover:bg-blue-800 border border-blue-700 text-white transition-colors flex items-center gap-2 whitespace-nowrap"
                 >
-                  {isCopiedScript ? <Check size={12} /> : <Copy size={12} />}
-                  {isCopiedScript ? 'Script Copiado' : 'Copiar Script Python'}
+                  <BookOpen size={15} />
+                  Baixar Colab (.ipynb)
                 </button>
-              </div>
-              <pre className="bg-[#0B0F17] p-3 rounded-lg border border-[#232C3B] max-h-52 overflow-y-auto text-[11px] text-slate-400 font-mono leading-relaxed select-all">
-                {colabPythonScript}
-              </pre>
-            </div>
-
-            <div className="space-y-2">
-              <div className="flex justify-between items-center">
-                <span className="text-xs font-semibold text-slate-300">
-                  Passo 3: Payload JSON Estruturado
-                </span>
                 <button
                   type="button"
-                  onClick={handleCopyPayload}
-                  className={`text-xs px-3 py-1 rounded font-semibold transition-colors flex items-center gap-1 ${
-                    isCopiedPayload
-                      ? 'bg-emerald-600 text-white'
-                      : 'bg-cyan-500 hover:bg-cyan-400 text-slate-950'
-                  }`}
+                  onClick={() => setIsExportModalOpen(true)}
+                  className="px-4 py-2.5 text-xs font-semibold rounded-lg bg-[#091024] hover:bg-[#162347] border border-blue-800 text-white transition-colors flex items-center gap-2 whitespace-nowrap"
                 >
-                  {isCopiedPayload ? <Check size={12} /> : <Copy size={12} />}
-                  {isCopiedPayload ? 'Copiado' : 'Copiar JSON'}
+                  <Code2 size={15} />
+                  Ver / Copiar Código
                 </button>
               </div>
-              <pre className="bg-[#0B0F17] p-3.5 rounded-xl overflow-x-auto text-xs text-emerald-400 max-h-36 border border-[#232C3B] font-mono select-all">
-                {JSON.stringify(colabPayload, null, 2)}
-              </pre>
             </div>
 
-            <div className="pt-2 border-t border-[#232C3B]">
-              <button
-                type="button"
-                onClick={() => setIsExportModalOpen(false)}
-                className="w-full py-2.5 bg-[#1C2434] hover:bg-slate-800 text-slate-200 font-medium rounded-lg border border-[#232C3B] transition-colors text-xs"
-              >
-                Fechar Central de Exportação
-              </button>
+            <div className="grid gap-6 lg:grid-cols-12 items-start">
+              <div className="lg:col-span-7">
+                <ClipList
+                  clips={clips}
+                  youtubeUrl={youtubeUrlInput}
+                  selectedClipIndex={selectedClipIndex}
+                  exportSettings={exportSettings}
+                  onSelectClip={setSelectedClipIndex}
+                  onUpdateClip={handleUpdateClip}
+                  onDeleteClip={handleDeleteClip}
+                />
+              </div>
+
+              <div className="lg:col-span-5">
+                <StudioPreview
+                  videoUrl={videoUrl}
+                  selectedClip={selectedClip}
+                  exportSettings={exportSettings}
+                  onChangeSettings={setExportSettings}
+                />
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* Google Colab Python File Generator Modal */}
+        {isExportModalOpen && (
+          <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 z-50 overflow-y-auto">
+            <div className="bg-[#0F1933] border border-blue-800 rounded-2xl p-6 max-w-4xl w-full shadow-2xl space-y-5 my-8">
+              <div className="flex justify-between items-center border-b border-blue-900/70 pb-3">
+                <div className="flex items-center gap-2 text-white">
+                  <FileCode2 size={20} className="text-blue-300" />
+                  <h3 className="text-base font-bold text-white">
+                    Gerador de Arquivo Python para Google Colab (9:16 + Legendas .ASS)
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsExportModalOpen(false)}
+                  className="text-white hover:text-blue-200 p-1"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <p className="text-sm text-slate-200">
+                O script abaixo já inclui o corte de todos os trechos, conversão{' '}
+                {exportSettings.aspectRatio === '9:16'
+                  ? `9:16 (${exportSettings.cropMode})`
+                  : `16:9 (${exportSettings.resolution})`}
+                , legendas sincronizadas em formato .ASS e compactação final em ZIP para download direto no Colab.
+              </p>
+
+              <div className="flex flex-wrap gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleDownloadAllPython}
+                  className="px-4 py-2.5 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-500 text-white transition-colors flex items-center gap-2"
+                >
+                  <FileCode2 size={15} />
+                  Baixar processar_cortes_colab.py
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadAllNotebook}
+                  className="px-4 py-2.5 text-xs font-semibold rounded-lg bg-[#162347] hover:bg-blue-800 border border-blue-700 text-white transition-colors flex items-center gap-2"
+                >
+                  <BookOpen size={15} />
+                  Baixar Notebook (.ipynb)
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopyPythonScript}
+                  className="px-4 py-2.5 text-xs font-semibold rounded-lg bg-[#091024] hover:bg-[#162347] border border-blue-800 text-white transition-colors flex items-center gap-2"
+                >
+                  {copiedScript ? (
+                    <Check size={15} className="text-emerald-300" />
+                  ) : (
+                    <Copy size={15} />
+                  )}
+                  {copiedScript ? 'Script Copiado!' : 'Copiar Código Python'}
+                </button>
+                <a
+                  href="https://colab.research.google.com/"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-4 py-2.5 text-xs font-semibold rounded-lg bg-[#091024] hover:bg-[#162347] border border-blue-800 text-white transition-colors flex items-center gap-2 ml-auto"
+                >
+                  <ExternalLink size={15} />
+                  Abrir Google Colab
+                </a>
+              </div>
+
+              <div className="space-y-2">
+                <span className="text-xs font-semibold text-white">
+                  Pré-visualização do Script Python Gerado:
+                </span>
+                <pre className="bg-[#091024] p-4 rounded-xl border border-blue-900/70 max-h-80 overflow-y-auto text-[11px] text-white font-mono leading-relaxed">
+                  {generatedPythonScript}
+                </pre>
+              </div>
+
+              <div className="pt-2 border-t border-blue-900/70">
+                <button
+                  type="button"
+                  onClick={() => setIsExportModalOpen(false)}
+                  className="w-full py-2.5 bg-[#162347] hover:bg-blue-800 text-white font-semibold rounded-lg transition-colors text-sm"
+                >
+                  Fechar
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </main>
     </div>
   );
 }
