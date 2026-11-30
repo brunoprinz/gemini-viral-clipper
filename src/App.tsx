@@ -54,6 +54,7 @@ export default function App() {
       style: 'viral',
       position: 'lower-third',
       fontSize: 'md',
+      maxLines: 0,
       highlightWords: true,
     },
     callouts: {

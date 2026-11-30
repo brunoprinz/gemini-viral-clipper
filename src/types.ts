@@ -53,6 +53,7 @@ export type VerticalCropMode = 'cover' | 'blur-fit' | 'letterbox';
 export type SubtitleStylePreset = 'viral' | 'boxed' | 'classic';
 export type SubtitlePosition = 'bottom' | 'lower-third' | 'center';
 export type SubtitleFontSize = 'sm' | 'md' | 'lg';
+export type SubtitleMaxLines = 0 | 4 | 6;
 export type ExportResolution = '720p' | '1080p';
 export type CalloutStylePreset = 'amber' | 'dark' | 'alert';
 
@@ -61,6 +62,7 @@ export interface SubtitleSettings {
   style: SubtitleStylePreset;
   position: SubtitlePosition;
   fontSize: SubtitleFontSize;
+  maxLines: SubtitleMaxLines;
   highlightWords: boolean;
 }
 

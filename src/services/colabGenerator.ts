@@ -13,8 +13,9 @@ export interface ColabGeneratorOptions {
 
 /**
  * Generates a self-contained Python script optimized for Google Colab
- * that downloads (or accepts upload of) the video, converts to 9:16 with
- * the exact framing settings, and burns synchronized .ASS subtitles via FFmpeg.
+ * that downloads (with cookies.txt fallback & yt-dlp auto-upgrade) or accepts
+ * upload of the video, converts to 9:16 or 16:9, and burns synchronized .ASS
+ * subtitles (with optional max-lines pagination) and top-left callouts via FFmpeg.
  */
 export const generateColabPythonScript = ({
   clips,
@@ -80,7 +81,7 @@ export const generateColabPythonScript = ({
   return `#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 '''
-Gemini Viral Clipper — Exportador Rápido para Google Colab (9:16 + Legendas)
+Gemini Viral Clipper — Exportador Rápido para Google Colab (9:16 / 16:9 + Legendas)
 Execute este script no Google Colab para renderizar os cortes com FFmpeg em alta velocidade.
 '''
 
@@ -113,7 +114,7 @@ OUTPUT_DIR = "/content/cortes_prontos"
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 
-def _baixar_com_yt_dlp(url: str, cookies_file: str | None = None):
+def _baixar_com_yt_dlp(url: str, cookies_file: str | None = None, player_clients: list[str] | None = None):
     ydl_opts = {
         "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
         "outtmpl": INPUT_VIDEO,
@@ -123,6 +124,8 @@ def _baixar_com_yt_dlp(url: str, cookies_file: str | None = None):
     }
     if cookies_file and os.path.exists(cookies_file):
         ydl_opts["cookiefile"] = cookies_file
+    if player_clients:
+        ydl_opts["extractor_args"] = {"youtube": {"player_client": player_clients}}
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         ydl.download([url])
 
@@ -146,20 +149,23 @@ def obter_video_origem():
             if os.path.exists(INPUT_VIDEO):
                 os.remove(INPUT_VIDEO)
             print(f"Falha inicial no download: {exc}")
-            print("Atualizando yt-dlp e tentando novamente...")
+            print("Atualizando yt-dlp e tentando com clientes alternativos...")
             subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "-U", "yt-dlp"])
 
             global yt_dlp
             import yt_dlp as _yt_dlp_atualizado
             yt_dlp = importlib.reload(_yt_dlp_atualizado)
 
-            try:
-                _baixar_com_yt_dlp(VIDEO_URL, cookies_ativo)
-                return INPUT_VIDEO
-            except Exception as exc2:
-                if os.path.exists(INPUT_VIDEO):
-                    os.remove(INPUT_VIDEO)
-                print(f"O YouTube bloqueou o download automático ({exc2}).")
+            for clientes in (None, ["android", "ios"], ["tv", "web"]):
+                try:
+                    _baixar_com_yt_dlp(VIDEO_URL, cookies_ativo, clientes)
+                    return INPUT_VIDEO
+                except Exception as exc_retry:
+                    if os.path.exists(INPUT_VIDEO):
+                        os.remove(INPUT_VIDEO)
+                    last_exc = exc_retry
+
+            print(f"O YouTube bloqueou o download automático ({last_exc}).")
 
     # Fallback no Colab: permite enviar cookies.txt ou o vídeo direto do computador
     try:
@@ -220,6 +226,49 @@ def build_karaoke_text(text: str, duration: float, style_preset: str, highlight:
     # \\kf preenche palavra por palavra na cor PrimaryColour -> SecondaryColour
     parts = [f"{{\\\\kf{per_word_cs}}}{escape_ass_text(w)}" for w in words]
     return " ".join(parts)
+
+
+def paginate_cue_by_lines(text: str, start_sec: float, end_sec: float, max_lines: int, max_width: int, font_size: int):
+    words = [w for w in text.strip().split() if w]
+    if not words:
+        return []
+    if max_lines <= 0:
+        return [(start_sec, end_sec, " ".join(words))]
+
+    # Estimativa conservadora da largura média de caractere em DejaVu Sans Bold
+    max_chars_per_line = max(12, int(max_width / (font_size * 0.60)))
+    wrapped_lines = []
+    cur_line = []
+    cur_len = 0
+    for w in words:
+        proj = len(w) if not cur_line else cur_len + 1 + len(w)
+        if cur_line and proj > max_chars_per_line:
+            wrapped_lines.append(" ".join(cur_line))
+            cur_line = [w]
+            cur_len = len(w)
+        else:
+            cur_line.append(w)
+            cur_len = proj
+    if cur_line:
+        wrapped_lines.append(" ".join(cur_line))
+
+    if len(wrapped_lines) <= max_lines:
+        return [(start_sec, end_sec, " ".join(words))]
+
+    pages = [wrapped_lines[i:i + max_lines] for i in range(0, len(wrapped_lines), max_lines)]
+    page_texts = [" ".join(p) for p in pages]
+    weights = [max(1, len(pt.split())) for pt in page_texts]
+    total_weight = float(sum(weights))
+    total_dur = max(0.2, end_sec - start_sec)
+
+    segments = []
+    cursor = start_sec
+    for idx, pt in enumerate(page_texts):
+        seg_dur = total_dur * (weights[idx] / total_weight)
+        seg_end = end_sec if idx == len(page_texts) - 1 else min(end_sec, cursor + seg_dur)
+        segments.append((cursor, seg_end, pt))
+        cursor = seg_end
+    return segments
 
 
 def gerar_arquivo_ass(corte: dict, ass_path: str, width: int, height: int, sub_cfg: dict, callout_cfg: dict) -> bool:
@@ -310,14 +359,22 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 '''
 
     lines = [header]
+    max_lines_cfg = int(sub_cfg.get("maxLines", 0) or 0)
+    usable_text_width = max(200, width - 2 * margin_x)
     if use_subs:
         for cue in cues:
-            s_t = format_ass_time(cue["start"])
-            e_t = format_ass_time(cue["end"])
-            dur = max(0.2, float(cue["end"]) - float(cue["start"]))
-            styled_txt = build_karaoke_text(cue["text"], dur, preset, highlight)
-            if styled_txt:
-                lines.append(f"Dialogue: 0,{s_t},{e_t},Default,,0,0,0,,{styled_txt}")
+            c_start = float(cue["start"])
+            c_end = float(cue["end"])
+            paginated = paginate_cue_by_lines(
+                cue["text"], c_start, c_end, max_lines_cfg, usable_text_width, font_size
+            )
+            for seg_s, seg_e, seg_txt in paginated:
+                s_t = format_ass_time(seg_s)
+                e_t = format_ass_time(seg_e)
+                dur = max(0.2, seg_e - seg_s)
+                styled_txt = build_karaoke_text(seg_txt, dur, preset, highlight)
+                if styled_txt:
+                    lines.append(f"Dialogue: 0,{s_t},{e_t},Default,,0,0,0,,{styled_txt}")
 
     if use_callouts:
         for co in callouts:
@@ -503,9 +560,9 @@ export const generateColabNotebookJson = (options: ColabGeneratorOptions): strin
         cell_type: 'markdown',
         metadata: {},
         source: [
-          '# Gemini Viral Clipper — Exportador 9:16 + Legendas no Colab\n',
+          '# Gemini Viral Clipper — Exportador 9:16 / 16:9 + Legendas no Colab\n',
           '\n',
-          'Clique no botão **Play** da célula abaixo (ou pressione `Ctrl + F9`) para baixar/enviar o vídeo, aplicar o enquadramento 9:16 com legendas sincronizadas e baixar o pacote `.zip` com todos os cortes prontos.\n',
+          'Clique no botão **Play** da célula abaixo (ou pressione `Ctrl + F9`) para baixar/enviar o vídeo, aplicar o enquadramento escolhido com legendas sincronizadas e baixar o pacote `.zip` com todos os cortes prontos.\n',
           '\n',
           '> **Dica:** Caso o YouTube peça verificação de bot no Colab, o script abrirá automaticamente um botão de upload para você enviar seu `cookies.txt` (exportado do navegador logado no YouTube) ou o arquivo `.mp4` do vídeo direto do seu computador.',
         ],

@@ -195,6 +195,33 @@ export const drawSubtitleOverlay = (
     lines.push(currentLine);
   }
 
+  // Optional line limit pagination (4 or 6 lines max at once, proportional to word count)
+  let visibleLines = lines;
+  const maxLines = subtitles.maxLines || 0;
+  if (maxLines > 0 && lines.length > maxLines) {
+    const pages: WrappedWord[][][] = [];
+    for (let i = 0; i < lines.length; i += maxLines) {
+      pages.push(lines.slice(i, i + maxLines));
+    }
+    const pageWordCounts = pages.map((page) =>
+      page.reduce((sum, l) => sum + l.length, 0)
+    );
+    const totalWordsCount = Math.max(
+      1,
+      pageWordCounts.reduce((a, b) => a + b, 0)
+    );
+    let cumulative = 0;
+    let selectedPage = pages[pages.length - 1];
+    for (let p = 0; p < pages.length; p++) {
+      cumulative += pageWordCounts[p] / totalWordsCount;
+      if (progress <= cumulative || p === pages.length - 1) {
+        selectedPage = pages[p];
+        break;
+      }
+    }
+    visibleLines = selectedPage;
+  }
+
   // Compute anchor Y position
   const anchorRatio =
     subtitles.position === 'center'
@@ -203,10 +230,10 @@ export const drawSubtitleOverlay = (
       ? 0.74
       : 0.86;
 
-  const totalBlockHeight = lines.length * lineHeight;
+  const totalBlockHeight = visibleLines.length * lineHeight;
   const startY = canvasHeight * anchorRatio - totalBlockHeight / 2 + lineHeight / 2;
 
-  lines.forEach((line, lineIdx) => {
+  visibleLines.forEach((line, lineIdx) => {
     const lineWidth =
       line.reduce((acc, w) => acc + w.width, 0) + Math.max(0, line.length - 1) * spaceWidth;
     const y = startY + lineIdx * lineHeight;

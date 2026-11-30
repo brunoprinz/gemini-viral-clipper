@@ -45,8 +45,9 @@ export const GeminiIntegration: React.FC<GeminiIntegrationProps> = ({
 
     const calloutRule = includeCallouts
       ? `\nOPTIONAL TOP-LEFT VIRAL CALLOUTS ("callouts"):
-- For each clip, identify 1 to 3 strategic moments (2 to 4 seconds each) where a short reaction popup in the top-left corner will boost curiosity and retention.
-- Use punchy Brazilian Portuguese reactions such as: "Olha isso!", "Anota essa aí!" (for tips), "Quem é ele?" / "Quem é ela?", "Para tudo!", "É sério isso mesmo?", "Wowww!!!", "Inacreditável!", "Presta atenção!", paired with 1 expressive emoji ("👀", "✍️", "🤔", "🛑", "😱", "🤯", "🔥", "🚨").`
+- For each clip, identify 1 to 3 strategic moments (2 to 4 seconds each) where a short reaction popup in the top-left corner will boost curiosity, surprise, or retention.
+- You have full creative freedom to craft original, short, context-specific Portuguese attention hooks (2 to 5 words max) that fit the exact moment in the video. As inspiration/examples only (do NOT limit yourself to these): "Olha isso!", "Anota essa aí!", "Quem é ele(a)?", "Para tudo!", "É sério isso mesmo?", "Wowww!!!", "Inacreditável!", "Ninguém percebeu isso!", "Espera o final!", "Que virada!".
+- Pair each callout with 1 matching expressive emoji (e.g. "👀", "✍️", "🤔", "🛑", "😱", "🤯", "🔥", "🚨", "💡", "⚡").`
       : '';
 
     const calloutJsonSnippet = includeCallouts

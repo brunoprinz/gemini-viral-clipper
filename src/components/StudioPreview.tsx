@@ -602,6 +602,34 @@ export const StudioPreview: React.FC<StudioPreviewProps> = ({
                 className="accent-blue-500 w-4 h-4 rounded cursor-pointer"
               />
             </label>
+
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <span className="text-[11px] text-slate-200">
+                Máx. de linhas por vez (Opcional)
+              </span>
+              <div className="flex gap-1 p-0.5 bg-[#091024] border border-blue-900/70 rounded-md">
+                {(
+                  [
+                    { value: 0, label: 'Livre' },
+                    { value: 4, label: '4 linhas' },
+                    { value: 6, label: '6 linhas' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => updateSubtitles({ maxLines: opt.value })}
+                    className={`px-2 py-1 text-[11px] rounded transition-colors whitespace-nowrap text-white ${
+                      exportSettings.subtitles.maxLines === opt.value
+                        ? 'bg-blue-600 font-semibold'
+                        : 'hover:bg-blue-900/50'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
         )}
       </div>
