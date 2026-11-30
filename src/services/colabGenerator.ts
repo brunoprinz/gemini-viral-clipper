@@ -79,11 +79,12 @@ export const generateColabPythonScript = ({
 
   return `#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
+'''
 Gemini Viral Clipper — Exportador Rápido para Google Colab (9:16 + Legendas)
 Execute este script no Google Colab para renderizar os cortes com FFmpeg em alta velocidade.
-"""
+'''
 
+import importlib
 import importlib.util
 import json
 import os
@@ -107,41 +108,86 @@ SETTINGS = config["settings"]
 CUTS = config["cuts"]
 
 INPUT_VIDEO = "/content/video_origem.mp4"
+COOKIES_PATH = "/content/cookies.txt"
 OUTPUT_DIR = "/content/cortes_prontos"
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 
+def _baixar_com_yt_dlp(url: str, cookies_file: str | None = None):
+    ydl_opts = {
+        "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+        "outtmpl": INPUT_VIDEO,
+        "merge_output_format": "mp4",
+        "quiet": False,
+        "no_warnings": False,
+    }
+    if cookies_file and os.path.exists(cookies_file):
+        ydl_opts["cookiefile"] = cookies_file
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        ydl.download([url])
+
+
 def obter_video_origem():
-    if os.path.exists(INPUT_VIDEO):
+    if os.path.exists(INPUT_VIDEO) and os.path.getsize(INPUT_VIDEO) > 0:
         print(f"Usando vídeo já presente em {INPUT_VIDEO}")
         return INPUT_VIDEO
 
+    cookies_ativo = COOKIES_PATH if os.path.exists(COOKIES_PATH) else None
+
     if VIDEO_URL:
         print(f"Baixando vídeo do YouTube: {VIDEO_URL}")
-        ydl_opts = {
-            "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
-            "outtmpl": INPUT_VIDEO,
-            "merge_output_format": "mp4",
-            "quiet": False,
-            "no_warnings": True,
-        }
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            ydl.download([VIDEO_URL])
-        return INPUT_VIDEO
+        if cookies_ativo:
+            print(f"Usando cookies em {cookies_ativo}")
 
-    # Sem URL do YouTube: solicita upload local no Google Colab
+        try:
+            _baixar_com_yt_dlp(VIDEO_URL, cookies_ativo)
+            return INPUT_VIDEO
+        except Exception as exc:
+            if os.path.exists(INPUT_VIDEO):
+                os.remove(INPUT_VIDEO)
+            print(f"Falha inicial no download: {exc}")
+            print("Atualizando yt-dlp e tentando novamente...")
+            subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "-U", "yt-dlp"])
+
+            global yt_dlp
+            import yt_dlp as _yt_dlp_atualizado
+            yt_dlp = importlib.reload(_yt_dlp_atualizado)
+
+            try:
+                _baixar_com_yt_dlp(VIDEO_URL, cookies_ativo)
+                return INPUT_VIDEO
+            except Exception as exc2:
+                if os.path.exists(INPUT_VIDEO):
+                    os.remove(INPUT_VIDEO)
+                print(f"O YouTube bloqueou o download automático ({exc2}).")
+
+    # Fallback no Colab: permite enviar cookies.txt ou o vídeo direto do computador
     try:
         from google.colab import files
-        print("Nenhuma URL do YouTube informada. Selecione o arquivo de vídeo do seu computador:")
+        print(
+            "Envie seu 'cookies.txt' (exportado do navegador no YouTube) "
+            "OU envie diretamente o arquivo de vídeo (.mp4/.mkv/.webm):"
+        )
         uploaded = files.upload()
         if not uploaded:
-            raise RuntimeError("Nenhum arquivo de vídeo enviado.")
-        first_file = list(uploaded.keys())[0]
-        os.replace(first_file, INPUT_VIDEO)
-        return INPUT_VIDEO
+            raise RuntimeError("Nenhum arquivo enviado.")
+
+        for nome_arq in uploaded.keys():
+            lower = nome_arq.lower()
+            if "cookie" in lower or lower.endswith(".txt"):
+                os.replace(nome_arq, COOKIES_PATH)
+                print(f"Cookies salvos em {COOKIES_PATH}. Tentando baixar novamente...")
+                if VIDEO_URL:
+                    _baixar_com_yt_dlp(VIDEO_URL, COOKIES_PATH)
+                    return INPUT_VIDEO
+            else:
+                os.replace(nome_arq, INPUT_VIDEO)
+                return INPUT_VIDEO
+
+        raise RuntimeError("Arquivo enviado não reconhecido como cookies.txt ou vídeo.")
     except ImportError:
         raise RuntimeError(
-            f"Coloque seu vídeo em '{INPUT_VIDEO}' ou preencha a URL do YouTube antes de gerar o script."
+            f"Coloque o vídeo em '{INPUT_VIDEO}', forneça '{COOKIES_PATH}' ou preencha a URL do YouTube."
         )
 
 
@@ -247,7 +293,7 @@ def gerar_arquivo_ass(corte: dict, ass_path: str, width: int, height: int, sub_c
         c_outline_col = "&H0015CCFA"
         c_back_col = "&H0015CCFA"
 
-    header = f"""[Script Info]
+    header = f'''[Script Info]
 ScriptType: v4.00+
 PlayResX: {width}
 PlayResY: {height}
@@ -261,7 +307,7 @@ Style: TopLeft,DejaVu Sans,{c_font_size},{c_primary},{c_primary},{c_outline_col}
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-"""
+'''
 
     lines = [header]
     if use_subs:
@@ -459,7 +505,9 @@ export const generateColabNotebookJson = (options: ColabGeneratorOptions): strin
         source: [
           '# Gemini Viral Clipper — Exportador 9:16 + Legendas no Colab\n',
           '\n',
-          'Clique no botão **Play** da célula abaixo (ou pressione `Ctrl + F9`) para baixar/enviar o vídeo, aplicar o enquadramento 9:16 com legendas sincronizadas e baixar o pacote `.zip` com todos os cortes prontos.',
+          'Clique no botão **Play** da célula abaixo (ou pressione `Ctrl + F9`) para baixar/enviar o vídeo, aplicar o enquadramento 9:16 com legendas sincronizadas e baixar o pacote `.zip` com todos os cortes prontos.\n',
+          '\n',
+          '> **Dica:** Caso o YouTube peça verificação de bot no Colab, o script abrirá automaticamente um botão de upload para você enviar seu `cookies.txt` (exportado do navegador logado no YouTube) ou o arquivo `.mp4` do vídeo direto do seu computador.',
         ],
       },
       {
